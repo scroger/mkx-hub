@@ -1048,7 +1048,7 @@ export component MainWindow inherits Window {
                     if self.error-message != "" { exit-mods.focus(); }
                 }
                 width: min(Theme.mods-width, root.width - Theme.dialog-span);
-                height: min(root.choosing-lab && root.mod-error == "" ? 304px : Theme.mods-height, root.height - Theme.dialog-span);
+                height: min(root.choosing-lab && root.mod-error == "" ? Theme.frame-lab-dialog-height : Theme.mods-height, root.height - Theme.dialog-span);
                 x: (root.width - self.width)/2;
                 y: (root.height - self.height)/2;
                 border-radius: Theme.dialog-radius;
