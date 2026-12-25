@@ -1,7 +1,7 @@
 <h1 align="center"><img src="app/icons/launcher.svg" width="32" height="32" alt=""> MKX Hub</h1>
 
 <p align="center">
-  <strong>Русский</strong> · <a href="README.md">English</a>　·　<a href="https://github.com/scroger/mkx-hub/releases/download/v1.0.0-beta.2/MKX-Hub-v1.0.0-beta.2-Setup.exe"><strong>Скачать бету для Windows</strong></a>　·　<a href="FEATURES.ru.md">Руководство</a>
+  <strong>Русский</strong> · <a href="README.md">English</a>　·　<a href="https://github.com/scroger/mkx-hub/releases/download/v1.0.0-beta.3/MKX-Hub-v1.0.0-beta.3-Setup.exe"><strong>Скачать бету для Windows</strong></a>　·　<a href="FEATURES.ru.md">Руководство</a>
 </p>
 
 **MKX Hub** сохраняет ваши бои в Mortal Kombat X. Найдите нужный матч, откройте его прямо в игре и посмотрите по кадрам, где соперник пробил вашу защиту.
@@ -17,8 +17,8 @@
 
 Нужны **Windows 10 или 11 x64** и **Mortal Kombat X в Steam**.
 
-1. Закройте MKX. [Скачайте установщик](https://github.com/scroger/mkx-hub/releases/download/v1.0.0-beta.2/MKX-Hub-v1.0.0-beta.2-Setup.exe) и [проверьте файл](#проверка-файла). ZIP-архивы скачивать не нужно.
-2. Запустите `MKX-Hub-v1.0.0-beta.2-Setup.exe` и нажмите **Установить**. После установки откройте **Пуск → MKX Hub**.
+1. Закройте MKX. [Скачайте установщик](https://github.com/scroger/mkx-hub/releases/download/v1.0.0-beta.3/MKX-Hub-v1.0.0-beta.3-Setup.exe) и [проверьте файл](#проверка-файла). ZIP-архивы скачивать не нужно.
+2. Запустите `MKX-Hub-v1.0.0-beta.3-Setup.exe` и нажмите **Установить**. После установки откройте **Пуск → MKX Hub**.
 3. Если хаб предложит подключить игру, нажмите **Установить** или **Подключить**. Это нужно для автозаписи, просмотра повторов и оверлея.
 4. Нажмите **Играть**. Оставьте хаб открытым или сверните его. После боя нажмите **▶** рядом с матчем в **Истории матчей**.
 
@@ -35,28 +35,28 @@
 Откройте папку со скачанным файлом в Проводнике. Введите `powershell` в адресной строке и нажмите **Enter**. Выполните команду ниже.
 
 ```powershell
-(Get-FileHash .\MKX-Hub-v1.0.0-beta.2-Setup.exe -Algorithm SHA256).Hash
+(Get-FileHash .\MKX-Hub-v1.0.0-beta.3-Setup.exe -Algorithm SHA256).Hash
 ```
 
-Сравните результат с SHA-256 рядом с файлом на [странице выпуска](https://github.com/scroger/mkx-hub/releases/tag/v1.0.0-beta.2). Если значения отличаются, не запускайте файл.
+Сравните результат с SHA-256 рядом с файлом на [странице выпуска](https://github.com/scroger/mkx-hub/releases/tag/v1.0.0-beta.3). Если значения отличаются, не запускайте файл.
 
 Windows может показать [предупреждение SmartScreen](https://learn.microsoft.com/ru-ru/windows/apps/package-and-deploy/smartscreen-reputation). У этой беты нет подписи издателя Windows. Не отключайте защиту.
 
 <details>
 <summary>Как проверить подпись выпуска и сборку GitHub</summary>
 
-Установите [minisign](https://jedisct1.github.io/minisign/). Для установщика положите [подпись](https://github.com/scroger/mkx-hub/releases/download/v1.0.0-beta.2/MKX-Hub-v1.0.0-beta.2-Setup.exe.minisig) рядом с EXE.
+Установите [minisign](https://jedisct1.github.io/minisign/). Для установщика положите [подпись](https://github.com/scroger/mkx-hub/releases/download/v1.0.0-beta.3/MKX-Hub-v1.0.0-beta.3-Setup.exe.minisig) рядом с EXE.
 
 ```powershell
-minisign -Vm MKX-Hub-v1.0.0-beta.2-Setup.exe -P RWSYufJBykxTNhRQkdAbqyWUcdvbuJlmShsFaaHgyWhjH8jWS5pTRzve
+minisign -Vm MKX-Hub-v1.0.0-beta.3-Setup.exe -P RWSYufJBykxTNhRQkdAbqyWUcdvbuJlmShsFaaHgyWhjH8jWS5pTRzve
 ```
 
-Подпись должна пройти проверку. В подписанном комментарии должна быть версия `MKX Hub 1.0.0-beta.2`. При ошибке не запускайте файл. [Открытые ключи проекта](keys/)
+Подпись должна пройти проверку. В подписанном комментарии должна быть версия `MKX Hub 1.0.0-beta.3`. При ошибке не запускайте файл. [Открытые ключи проекта](keys/)
 
 Если установлен [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify), можно проверить, что установщик собран из этого репозитория.
 
 ```powershell
-gh attestation verify MKX-Hub-v1.0.0-beta.2-Setup.exe --repo scroger/mkx-hub
+gh attestation verify MKX-Hub-v1.0.0-beta.3-Setup.exe --repo scroger/mkx-hub
 ```
 
 </details>
@@ -69,15 +69,15 @@ gh attestation verify MKX-Hub-v1.0.0-beta.2-Setup.exe --repo scroger/mkx-hub
 Установите [Git для Windows](https://gitforwindows.org/), [Rust](https://rustup.rs/), инструменты сборки Visual Studio для C++ с Windows SDK и [7-Zip](https://www.7-zip.org/). В Git Bash с доступными командами `cargo` и `7z` выполните эти команды.
 
 ```bash
-git clone --branch v1.0.0-beta.2 --depth 1 https://github.com/scroger/mkx-hub.git
+git clone --branch v1.0.0-beta.3 --depth 1 https://github.com/scroger/mkx-hub.git
 cd mkx-hub
 cargo build --release --workspace --locked
-./scripts/package.sh 1.0.0-beta.2
+./scripts/package.sh 1.0.0-beta.3
 ```
 
 Скрипт скачает и проверит загрузчик Ultimate ASI Loader. Готовый ZIP появится в папке `dist`. При повторной сборке скрипт очищает эту папку.
 
-Для сборки установщика в Linux нужны NSIS и unzip. Из корня репозитория выполните `./scripts/setup.sh 1.0.0-beta.2`, когда ZIP уже лежит в `dist`.
+Для сборки установщика в Linux нужны NSIS и unzip. Из корня репозитория выполните `./scripts/setup.sh 1.0.0-beta.3`, когда ZIP уже лежит в `dist`.
 
 </details>
 

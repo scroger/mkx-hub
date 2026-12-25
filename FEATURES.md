@@ -128,7 +128,16 @@ Two ZIPs are still included for compatibility with the earlier updater. You do n
 
 Close MKX. Under **Settings → Game → Set up**, choose **Install** or **Connect**. The hub uses the bundled Ultimate ASI Loader. It creates `dinput8.ini` in the game's `Binaries\Retail` folder to point to the hub's game module and installs `dinput8.dll` if needed. You can install the loader offline.
 
-If the hub finds other mods, check the list. **Continue without mods** temporarily moves the listed ASI files to `backups/mods` next to the hub. The game and hub must be on the same drive. Mods return when you close the game. If you never started the game, exit the hub from the system tray. After a crash, reopen the hub from the same folder. Wait for mods to return before moving the hub.
+**MKX Frame Lab 1.0.** The mod is not bundled. If the hub is connected to MKX and Frame Lab is your only ASI mod, choose a mode when you select Play or Watch.
+
+- **With Frame Lab** for practice and replays. With the standard mod, the hub displays measurements from its log. If F5, F6 or F8 trigger two actions, reassign them in the hub. A compatible experimental core supports the mod’s panel, hitboxes and player selection with F10. Hold Shift for experimental core shortcuts that overlap with hub keys. Press F1 to see the current shortcuts.
+- **Without Frame Lab** for online play. Close MKX, leave the hub open, select Play and choose this mode. The hub temporarily moves `MKXFrameLab.asi` and restores it when you quit the game. Your mod settings stay in place.
+
+Entering the online menu does not unload the mod. Launching directly from Steam skips the prompt.
+
+**If you have ASI mods but no loader**, close MKX and check the file list. Select **Connect for this session** to temporarily disable the mods and install the included loader. The hub removes the temporary loader and restores the mods when MKX closes. If you skip the game, exit the hub from the system tray. Selecting **Exit** in the confirmation window leaves your files untouched. The hub and game must be on the same drive.
+
+If a verified loader is already installed, check the mod list. **Continue without mods** temporarily moves the listed ASI files to `backups/mods` next to the hub. The game and hub must be on the same drive. Mods return when you close the game. If you never started the game, exit the hub from the system tray. After a crash, reopen the hub from the same folder. Wait for mods to return before moving the hub.
 
 If you use the ZIP version, close MKX, select **Disconnect** and turn off automatic startup before deleting its folder. To remove an installed copy, use Windows Settings.
 

@@ -221,6 +221,7 @@ export component MainWindow inherits Window {
     property <bool> connection-hidden;
     property <bool> update-hidden;
     changed settings-warning => { root.settings-hidden = false; }
+    changed frame-lab-active => { root.mods-hidden = false; }
     changed mods-suspended => { root.mods-hidden = false; }
     changed mods-restored => { root.mods-hidden = false; }
     changed filter-error => { root.filter-hidden = false; }
@@ -260,7 +261,7 @@ export component MainWindow inherits Window {
         : root.settings-warning != "" && !root.settings-hidden ? Alert.settings
         : root.toast-text != "" && root.notice-kind == NoticeKind.warning ? Alert.queued
         : !root.progress-hidden && (root.opening || root.saving || root.importing) ? Alert.progress
-        : !root.mods-hidden && (root.mods-restored || root.mods-suspended) ? Alert.mods
+        : !root.mods-hidden && (root.mods-restored || root.mods-suspended || root.frame-lab-active) ? Alert.mods
         : root.section == Section.archive && root.filter-error != "" && !root.filter-hidden ? Alert.filter
         : root.section == Section.archive && root.hidden-import && !root.import-hidden ? Alert.hidden
         : root.section == Section.archive && root.restoring && !root.import-hidden ? Alert.restore
@@ -293,7 +294,7 @@ export component MainWindow inherits Window {
         : root.alert == Alert.hidden ? Locale.text("Фильтры скрывают добавленную запись.", "The added recording is hidden by your filters.")
         : root.alert == Alert.restore ? Locale.text("Фильтры временно сняты.", "Filters temporarily cleared.")
         : root.alert == Alert.connection ? root.unavailable
-        : root.alert == Alert.mods ? (root.mods-restored
+        : root.alert == Alert.mods ? (root.frame-lab-active ? Locale.text("Frame Lab включён. Перед сетевой игрой перезапустите MKX без мода.", "Frame Lab is on. Restart MKX without the mod before going online.") : root.mods-restored
             ? Locale.text("Моды восстановлены. Для подключения к игре отключите их снова.", "Mods restored. Disable them again to reconnect to the game.")
             : root.mods-return)
         : root.alert == Alert.update ? (root.package-status == 1 ? Locale.text("Готова к установке версия ", "Ready to install version ") : Locale.text("Доступна версия ", "Version available ")) + root.release-version
@@ -747,11 +748,19 @@ export component MainWindow inherits Window {
     in property <string> mod-error;
     in property <string> mod-backup;
     in property <bool> mods-suspended;
+    in property <bool> mods-need-loader;
+    in property <bool> frame-lab-detected;
+    property <bool> frame-lab-only: root.frame-lab-detected && root.mod-paths.length == 1;
     in property <bool> mods-restored;
     callback review-mods();
     callback exit-launcher();
-    callback confirm-mods();
-    out property <bool> mod-dialog: root.mod-paths.length > 0 || root.mod-error != "";
+    in property <bool> frame-lab-active;
+    property <bool> can-join-lab: root.frame-lab-only && root.connected && !root.mods-need-loader;
+    callback confirm-mods(bool);
+    out property <bool> lab-pending: root.can-join-lab && root.mod-error == "" && root.asset-dir != "";
+    in-out property <bool> choosing-lab;
+    callback resume-lab(bool);
+    out property <bool> mod-dialog: (root.mod-paths.length > 0 && (!root.lab-pending || root.choosing-lab)) || root.mod-error != "";
     callback set-recording(int);
     callback toggle-plugin(bool);
     callback refresh-binding();
@@ -769,7 +778,7 @@ export component MainWindow inherits Window {
 
     // --- actions ---
     callback play-game();
-    property <bool> can-choose-folder: root.session-owner && !root.mods-suspended && root.can-open && !root.switching;
+    property <bool> can-choose-folder: root.session-owner && !root.frame-lab-active && !root.mods-suspended && root.can-open && !root.switching;
     property <bool> can-launch: root.game-found ? root.can-play-game : root.can-choose-folder;
     property <string> launch-label: root.preparing
         ? (root.slow-start ? Locale.text("Проверяю игру…", "Checking game…") : Locale.text("Играть", "Play"))
@@ -848,7 +857,7 @@ export component MainWindow inherits Window {
         root.restoring=false;
         root.filters-changed();
     }
-    property <bool> ready-to-watch: root.asset-dir != "" && root.can-record && !root.mods-restored
+    property <bool> ready-to-watch: root.asset-dir != "" && (root.can-record || (root.lab-pending && !root.game-running)) && !root.mods-restored
         && (root.plugin-active || (!root.game-running && root.connected && root.binding-error == ""));
     property <string> unavailable: root.game-found && root.asset-dir == "" ? Locale.text("Версия игры не поддерживается.", "Unsupported game version.")
         : root.asset-dir == "" ? Locale.text("Выберите папку игры в настройках.", "Select the game folder in Settings.")
@@ -947,7 +956,7 @@ export component MainWindow inherits Window {
 
     public function cancel-dialog() -> bool {
         if root.leaving-dialog { return true; }
-        if root.mod-dialog { root.exit-launcher(); }
+        if root.mod-dialog { if root.choosing-lab && root.mod-error == "" { root.choosing-lab = false; root.resume-lab(false); } else { root.exit-launcher(); } }
         else if root.preview-title != "" { root.preview-action(0); }
         else if root.edit-file != "" { if !root.edit-busy { root.edit-action(0); } }
         else if root.new-folder != "" { if !root.switching { root.new-folder = ""; } }
@@ -1039,7 +1048,7 @@ export component MainWindow inherits Window {
                     if self.error-message != "" { exit-mods.focus(); }
                 }
                 width: min(Theme.mods-width, root.width - Theme.dialog-span);
-                height: min(Theme.mods-height, root.height - Theme.dialog-span);
+                height: min(root.choosing-lab && root.mod-error == "" ? 304px : Theme.mods-height, root.height - Theme.dialog-span);
                 x: (root.width - self.width)/2;
                 y: (root.height - self.height)/2;
                 border-radius: Theme.dialog-radius;
@@ -1050,9 +1059,19 @@ export component MainWindow inherits Window {
                     padding: Theme.dialog-padding;
                     spacing: Theme.dialog-gap;
                     Text { text: Locale.text("MKX HUB    /    СОВМЕСТИМОСТЬ", "MKX HUB    /    COMPATIBILITY"); color: Theme.gold; font-size: Theme.label-size; letter-spacing: Theme.label-spacing; }
-                    Text { text: root.mod-error != "" ? Locale.text("Не удалось подготовить игру", "Could not prepare the game") : Locale.text("Обнаружены сторонние моды", "Third-party mods detected");
+                    Text { text: root.mod-error != "" ? Locale.text("Не удалось подготовить игру", "Could not prepare the game")
+                            : root.frame-lab-only ? Locale.text("Обнаружен MKX Frame Lab 1.0", "MKX Frame Lab 1.0 detected")
+                            : root.frame-lab-detected ? Locale.text("MKX Frame Lab 1.0 и другие моды", "MKX Frame Lab 1.0 and other mods")
+                            : Locale.text("Обнаружены сторонние моды", "Third-party mods detected");
                         color: Theme.text; font-size: Theme.title-size; font-weight: Theme.semibold; }
                     Text { text: root.mod-error != "" ? Locale.text("Подключение приостановлено. Проверьте файлы и откройте лаунчер заново.", "Connection paused. Check the files and reopen the launcher.")
+                            : root.can-join-lab ? Locale.text("С Frame Lab можно тренироваться и разбирать повторы. Перед сетевой игрой закройте MKX и запустите её из хаба без Frame Lab. После выхода из игры хаб вернёт отключённый мод.", "Use Frame Lab for practice and replay analysis. For online play, close MKX and choose Without Frame Lab. The hub restores a disabled mod when MKX closes, or when you exit the hub if you skipped the game.")
+                            : root.frame-lab-detected ? (root.frame-lab-only
+                                ? Locale.text("Хаб отключит Frame Lab на весь сеанс, включая сетевую игру. ", "The hub will disable Frame Lab for the entire session, including online play. ")
+                                : Locale.text("Хаб отключит все моды из списка на весь сеанс, включая сетевую игру. ", "The hub will disable all listed mods for the entire session, including online play. "))
+                              + (root.mods-need-loader ? Locale.text("Загрузчик из комплекта будет установлен временно. ", "The included loader will be installed temporarily. ") : "")
+                              + Locale.text("После закрытия MKX хаб вернёт файлы. Если игру не запускали, выйдите из хаба через трей.", "The hub restores the files when MKX closes. If you skip the game, exit the hub from the system tray.")
+                            : root.mods-need-loader ? Locale.text("Для записи и просмотра матчей хаб временно отключит моды из списка и установит загрузчик из комплекта. После закрытия игры хаб уберёт загрузчик и вернёт моды. Если не запускали игру, выберите «Выход» в трее хаба.", "To record and watch matches, the hub will temporarily disable the listed mods and install the included loader. When you close the game, it will remove the loader and restore your mods. If you skip the game, choose Exit in the hub’s tray menu.")
                             : Locale.text("Эти моды могут мешать записи и просмотру матчей. Лаунчер временно перенесёт их в свою папку backups\\mods. ", "These mods may interfere with recording and playback. The launcher temporarily moves them to its backups\\mods folder. ") + root.mods-return;
                         wrap: word-wrap; color: Theme.description; }
                     if root.mod-error != "": error-view := ScrollView {
@@ -1091,12 +1110,20 @@ export component MainWindow inherits Window {
                             text: Locale.text("Скопировать путь к резерву", "Copy backup folder path");
                             clicked => { compatibility.copy-result = root.copy-text(root.mod-backup) ? 1 : -1; }
                         }
-                        exit-mods := DialogButton { init => { self.focus(); } text: Locale.text("Выйти", "Exit"); clicked => { root.exit-launcher(); } }
+                        exit-mods := DialogButton { init => { self.focus(); } text: root.choosing-lab && root.mod-error == "" ? Locale.text("Отмена", "Cancel") : Locale.text("Выйти", "Exit"); clicked => { root.cancel-dialog(); } }
+                        if root.mod-error == "" && root.can-join-lab: DialogButton {
+                            text: Locale.text("С Frame Lab", "With Frame Lab");
+                            enabled: !root.game-running;
+                            clicked => { root.confirm-mods(true); }
+                        }
                         if root.mod-error == "": DialogButton {
-                            text: Locale.text("Продолжить без модов", "Continue without mods");
+                            text: root.can-join-lab ? Locale.text("Без Frame Lab", "Without Frame Lab")
+                                : root.mods-need-loader ? Locale.text("Подключить на сеанс", "Connect for this session")
+                                : root.frame-lab-only ? Locale.text("Отключить Frame Lab на сеанс", "Disable Frame Lab for this session")
+                                : Locale.text("Продолжить без модов", "Continue without mods");
                             primary: true;
                             enabled: !root.game-running;
-                            clicked => { root.confirm-mods(); }
+                            clicked => { root.confirm-mods(false); }
                         }
                     }
                 }
@@ -1640,6 +1667,7 @@ export component MainWindow inherits Window {
                         warning: !root.ready-to-watch;
                         description: root.game-found && root.asset-dir == "" ? Locale.text("Для этой версии недоступны автозапись, просмотр и оверлей. Записи можно открыть вручную.", "Auto-recording, playback and overlay are unavailable for this version. You can still browse recordings.")
                             : !root.game-found && root.session-owner ? Locale.text("Без игры можно открыть запись и посмотреть сведения о матче. Для воспроизведения нужна игра.", "You can open a recording and view match details without the game. Playback requires the game.")
+                            : root.lab-pending ? Locale.text("При запуске MKX выберите, использовать ли Frame Lab.", "Choose whether to use Frame Lab when starting MKX.")
                             : !root.can-record ? Locale.text("Автозапись недоступна в этом окне.", "Auto-recording is unavailable in this window.")
                             : root.game-running && root.plugin-error != "" ? root.plugin-error
                             : !root.plugin-active && root.binding-error != "" ? root.binding-error
@@ -1649,7 +1677,7 @@ export component MainWindow inherits Window {
                             : Locale.text("Связь настроена. Оставьте лаунчер открытым при запуске игры через Steam.", "Ready. Keep the launcher open when starting the game through Steam.");
                         SettingButton {
                             text: root.connected ? Locale.text("Отключить связь", "Disconnect") : Locale.text("Настроить связь", "Set up");
-                            enabled: root.game-found && !root.game-running && !root.game-starting && root.session-owner && (root.can-record || root.connected) && (!root.mods-suspended || !root.connected);
+                            enabled: !root.frame-lab-active && root.game-found && !root.game-running && !root.game-starting && root.session-owner && (root.can-record || root.connected) && (!root.mods-suspended || !root.connected);
                             clicked => { root.toggle-plugin(false); }
                         }
                     }

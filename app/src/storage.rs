@@ -201,9 +201,7 @@ pub(crate) fn disconnect_for_removal() -> Result<(), ()> {
     }
     let cfg = settings::Settings::load().map_err(|_| ())?;
     let program = settings::exe_dir();
-    if mods::backup_dir(&program).is_some() {
-        return Err(());
-    }
+    mods::release_backup(&program).map_err(|_| ())?;
     if let Some(game) = app::game_folder(&cfg) {
         let plugin = connection::active_plugin(&program);
         if connection::connected(&game.retail, &plugin) {

@@ -3300,20 +3300,87 @@ impl View {
             );
             c.text([612., y, 1336., 76.], hint, SECONDARY, false);
         }
-        c.text(
-            [60., 878., 1880., 64.],
-            &format!(
-                "{} {}   ·   {}",
-                c.t("Режим", "Selected"),
-                mkx_ipc::frame_labels(c.english)[selected],
+        #[cfg(windows)]
+        let lab = crate::lab::shortcuts();
+        #[cfg(not(windows))]
+        let lab: Option<([u8; 5], u32, bool)> = None;
+        let offset = if let Some(([menu, boxes, meter, pause, step], reserved, native)) = lab {
+            let replay = self.replay && native;
+            let title = if replay {
+                c.t("FRAME LAB   ·   ПОВТОР", "FRAME LAB   ·   REPLAY")
+            } else if native {
                 c.t(
-                    "По умолчанию — «Таблица». Без оценки появится только итог.",
-                    "TABLE is the default. Without an estimate only the result appears."
+                    "FRAME LAB   ·   ТРЕНИРОВКА   ·   Ctrl+F5 — перезагрузить мод",
+                    "FRAME LAB   ·   PRACTICE   ·   Ctrl+F5 reloads the mod",
                 )
-            ),
-            SECONDARY,
-            false,
-        );
+            } else {
+                c.t(
+                    "FRAME LAB   ·   ТРЕНИРОВКА   ·   КЛАВИШИ МОГУТ СОВПАДАТЬ",
+                    "FRAME LAB   ·   PRACTICE   ·   KEYS MAY OVERLAP",
+                )
+            };
+            c.text([60., 876., 1880., 60.], title, GOLD, false);
+            let mut shortcuts = vec![
+                (menu, c.t("Меню", "Menu")),
+                (boxes, c.t("Хитбоксы", "Hitboxes")),
+                (meter, c.t("Панель", "Meter")),
+                (0x77, c.t("Снимок", "Screenshot")),
+            ];
+            if replay {
+                shortcuts.push((0x79, "P1 / P2"));
+            } else {
+                shortcuts.push((pause, c.t("Стоп-кадр", "Freeze")));
+                shortcuts.push((step, c.t("Шаг", "Step")));
+            }
+            let width = 1890. / shortcuts.len() as f32;
+            for (i, (vk, name)) in shortcuts.into_iter().enumerate() {
+                let x = 60. + width * i as f32;
+                let key = match vk {
+                    0 => "—".to_string(),
+                    0x70..=0x7b => {
+                        let shift = if reserved & (1 << (vk - 0x70)) != 0 {
+                            "Shift+"
+                        } else {
+                            ""
+                        };
+                        format!("{shift}F{}", vk - 0x6f)
+                    }
+                    b'A'..=b'Z' | b'0'..=b'9' => char::from(vk).to_string(),
+                    _ => format!("VK {vk:02X}"),
+                };
+                c.rect([x, 944., width - 12., 118.], CONTROL);
+                let active = self.practice || replay;
+                c.text(
+                    [x, 944., width - 12., 59.],
+                    &key,
+                    if active { GOLD } else { SECONDARY },
+                    true,
+                );
+                c.text(
+                    [x, 1003., width - 12., 59.],
+                    name,
+                    if active { TEXT } else { SECONDARY },
+                    true,
+                );
+            }
+            110.
+        } else {
+            c.text(
+                [60., 878., 1880., 64.],
+                &format!(
+                    "{} {}   ·   {}",
+                    c.t("Режим", "Selected"),
+                    mkx_ipc::frame_labels(c.english)[selected],
+                    c.t(
+                        "По умолчанию — «Таблица». Без оценки появится только итог.",
+                        "TABLE is the default. Without an estimate only the result appears."
+                    )
+                ),
+                SECONDARY,
+                false,
+            );
+            0.
+        };
         for (x, name, key, desc) in [
             (
                 60.,
@@ -3328,13 +3395,18 @@ impl View {
                 c.t("В бою только просмотр", "Read only during fights"),
             ),
         ] {
-            c.text([x, 962., 900., 60.], name, GOLD, false);
-            c.rect([x, 1036., 270., 76.], CONTROL);
-            c.text([x, 1036., 270., 76.], &key, TEXT, true);
-            c.text([x + 298., 1036., 640., 76.], desc, SECONDARY, false);
+            c.text([x, 962. + offset, 900., 60.], name, GOLD, false);
+            c.rect([x, 1036. + offset, 270., 76.], CONTROL);
+            c.text([x, 1036. + offset, 270., 76.], &key, TEXT, true);
+            c.text(
+                [x + 298., 1036. + offset, 640., 76.],
+                desc,
+                SECONDARY,
+                false,
+            );
         }
         c.text(
-            [60., 1200., 1880., 70.],
+            [60., 1200. + offset * 0.25, 1880., 70.],
             c.t(
                 "Esc / B   Назад       ·       Назначения можно изменить в настройках",
                 "Esc / B   Back       ·       Change shortcuts in Settings",

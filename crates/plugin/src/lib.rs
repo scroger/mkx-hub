@@ -27,6 +27,8 @@ mod frame;
 mod hud;
 #[cfg(windows)]
 mod ipc;
+#[cfg(all(windows, feature = "in-game-overlay"))]
+mod lab;
 #[cfg(any(windows, test))]
 mod labels;
 #[cfg(any(all(windows, feature = "in-game-overlay"), test))]

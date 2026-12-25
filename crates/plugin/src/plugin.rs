@@ -254,14 +254,22 @@ fn start(module: usize) {
     } else {
         dir
     };
-    if session::Session::current(&dir).is_none() {
+    let Some(approval) = session::Session::current(&dir) else {
         return;
-    }
+    };
     let Some(exe) = module_path(0) else { return };
     let Some(retail) = exe.parent() else { return };
-    if !mkx_game::mods::local_plugins(retail).is_ok_and(|plugins| plugins.is_empty())
-        || mkx_game::mods::check_libraries(retail).is_err()
-    {
+    let joint = approval.frame_lab();
+    if mkx_game::mods::check_libraries(retail).is_err() {
+        return;
+    }
+    if joint {
+        if !mkx_game::mods::only_frame_lab(retail, mkx_log::loader::SIZE, mkx_log::loader::SHA256) {
+            return;
+        }
+        #[cfg(feature = "in-game-overlay")]
+        crate::lab::init(retail, approval);
+    } else if !mkx_game::mods::local_plugins(retail).is_ok_and(|plugins| plugins.is_empty()) {
         return;
     }
     let Ok(owner) = session::claim_game() else {

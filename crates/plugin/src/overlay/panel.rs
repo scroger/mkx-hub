@@ -216,7 +216,11 @@ pub(crate) fn start() {
         let mut menu_strip = None;
         let mut opened = false;
         let mut checked = Instant::now();
+        let mut lab = crate::lab::Reader::default();
         'worker: loop {
+            if crate::lab::journal_enabled() {
+                lab.poll(&mut composer);
+            }
             let next = if opened && current == EPOCH.load(Ordering::Acquire) {
                 wakeup(&view, checked)
             } else {
@@ -227,6 +231,13 @@ pub(crate) fn start() {
                     Ok(pair) => pair,
                     Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => (current, event),
+                }
+            } else if crate::lab::journal_enabled() {
+                let wait = if crate::lab::watching() { 30 } else { 200 };
+                match rx.recv_timeout(Duration::from_millis(wait)) {
+                    Ok(pair) => pair,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => continue,
                 }
             } else {
                 let Ok(pair) = rx.recv() else {

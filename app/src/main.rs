@@ -198,9 +198,10 @@ mod app {
         settings: Settings,
         session_updates: Option<mkx_update::Preferences>,
         desktop: Option<Desktop>,
-        pending: Vec<mods::Item>,
+        pending: mods::Review,
         helper: Option<std::process::Child>,
         saw_game: bool,
+        joint: bool,
         game_watch: Option<win::GameWatch>,
         game: Option<GameFolder>,
         library: Option<crate::library::Library>,
@@ -1601,7 +1602,7 @@ mod app {
             );
             return;
         }
-        if s.helper.is_some() || ui.get_mods_suspended() {
+        if s.joint || s.helper.is_some() || ui.get_mods_suspended() {
             ui.invoke_notify(
                 NoticeKind::Warning,
                 tr!(
@@ -1665,7 +1666,14 @@ mod app {
         };
         let result = desktop
             .activate(&settings::data_dir())
-            .and_then(|_| desktop.configure(s.settings.recording.filter()));
+            .and_then(|_| desktop.configure(s.settings.recording.filter()))
+            .and_then(|_| {
+                if s.joint {
+                    desktop.allow_frame_lab()
+                } else {
+                    Ok(())
+                }
+            });
         log!("session activation ok={}", result.is_ok());
         if let Err(e) = result {
             desktop.pause();
@@ -1675,6 +1683,7 @@ mod app {
         ui.set_can_record(true);
         ui.set_mod_paths(ModelRc::default());
         ui.set_mods_suspended(s.helper.is_some());
+        ui.set_frame_lab_active(s.joint);
         if let Err(e) = s.settings.write_plugin_path() {
             ui.invoke_notify(
                 NoticeKind::Warning,
@@ -1696,9 +1705,14 @@ mod app {
         ui.set_mod_error(SharedString::default());
         ui.set_mod_backup(SharedString::default());
         ui.set_mod_paths(ModelRc::default());
+        ui.set_mods_need_loader(false);
+        ui.set_frame_lab_detected(false);
         ui.set_mods_suspended(false);
+        ui.set_choosing_lab(false);
+        s.joint = false;
+        ui.set_frame_lab_active(false);
         ui.set_mods_restored(false);
-        s.pending.clear();
+        s.pending = Default::default();
         let Some(desktop) = s.desktop.as_mut() else {
             if ui.get_settings_warning().is_empty() {
                 ui.invoke_notify(
@@ -1749,13 +1763,16 @@ mod app {
                 log!("mod check failed");
                 ui.set_mod_error(e.into());
             }
-            Ok(items) if items.is_empty() => {
+            Ok(review) if review.files.is_empty() => {
                 mkx_log::environment::mod_count(Some(0));
                 if game.build.is_some() {
                     activate(ui, s);
                 }
             }
-            Ok(items) => {
+            Ok(review) => {
+                let items = &review.files;
+                ui.set_mods_need_loader(review.needs_loader);
+                ui.set_frame_lab_detected(review.frame_lab);
                 mkx_log::environment::mod_count(Some(items.len()));
                 mkx_log::mods(items.iter().map(|item| item.path.as_path()));
                 log!("mod confirmation required count={}", items.len());
@@ -1764,7 +1781,7 @@ mod app {
                     .map(|m| m.path.display().to_string().into())
                     .collect();
                 ui.set_mod_paths(ModelRc::new(VecModel::from(paths)));
-                s.pending = items;
+                s.pending = review;
                 if game.build.is_none() {
                     ui.set_mod_error(
                         tr!(
@@ -1794,17 +1811,23 @@ mod app {
             }
             ui.set_local_dump(false);
         }
-        if state.helper.is_some() {
+        if state.helper.is_some() || state.joint {
             if running {
                 state.saw_game = true;
             } else if state.saw_game {
+                let was_joint = state.joint;
                 state.saw_game = false;
                 if let Some(d) = state.desktop.as_mut() {
                     d.pause();
                 }
                 prepare(ui, state);
+                refresh_binding(ui, state.game.as_ref());
                 state.helper.take();
-                if !state.pending.is_empty() && ui.get_mod_error().is_empty() {
+                if !was_joint
+                    && !state.pending.frame_lab
+                    && !state.pending.files.is_empty()
+                    && ui.get_mod_error().is_empty()
+                {
                     ui.set_mod_paths(ModelRc::default());
                     ui.set_mods_restored(true);
                 }
@@ -1827,10 +1850,36 @@ mod app {
         }
     }
 
+    // Keep the original file path, even if the library changes during the prompt.
+    fn choose_lab(ui: &MainWindow, replay: Option<PathBuf>) -> bool {
+        if !ui.get_lab_pending() {
+            return false;
+        }
+        if ui.get_game_running() || ui.get_choosing_lab() {
+            return true;
+        }
+        let weak = ui.as_weak();
+        let request = RefCell::new(Some(replay));
+        ui.on_resume_lab(move |accepted| {
+            let Some(replay) = request.take() else { return };
+            let Some(ui) = weak.upgrade() else { return };
+            if !accepted || !ui.get_can_record() || ui.get_game_running() {
+                return;
+            }
+            if let Some(path) = replay {
+                playback::queue(&ui, path, None);
+            } else {
+                launch_once(&ui);
+            }
+        });
+        ui.set_choosing_lab(true);
+        true
+    }
+
     // A resumed request must still respect game discovery and mod confirmation.
     // Do not re-enter the update path after a rollback or deferred installation.
     fn launch_once(ui: &MainWindow) {
-        if !ui.get_can_play_game() || ui.get_mods_restored() {
+        if !ui.get_can_play_game() || ui.get_mods_restored() || choose_lab(ui, None) {
             return;
         }
         ui.invoke_clear_launch_error();
@@ -2355,28 +2404,65 @@ mod app {
         });
         let weak = ui.as_weak();
         let s = st.clone();
-        ui.on_confirm_mods(move || {
+        ui.on_confirm_mods(move |together| {
             let Some(ui) = weak.upgrade() else { return };
             let mut s = s.borrow_mut();
-            if s.pending.is_empty() || s.helper.is_some() || !ui.get_mod_error().is_empty() {
+            if s.pending.files.is_empty()
+                || s.helper.is_some()
+                || s.desktop.is_none()
+                || ui.get_game_running()
+                || !ui.get_mod_error().is_empty()
+            {
                 return;
             }
-            let Some(game) = &s.game else { return };
-            match mods::begin(&game.retail, &s.pending) {
-                Ok(child) => {
-                    s.helper = Some(child);
-                    s.pending.clear();
-                    activate(&ui, &mut s);
-                    if ui.get_offer_association()
-                        && !ui.get_mod_dialog()
-                        && s.settings.association_pending
-                    {
-                        s.settings.association_pending = false;
-                        let _ = s.settings.save();
-                    }
-                    refresh_binding(&ui, s.game.as_ref());
+            let Some(game) = s.game.as_ref().filter(|g| g.build.is_some()) else {
+                return;
+            };
+            let retail = game.retail.clone();
+            let resume = ui.get_choosing_lab();
+            if together {
+                if let Err(e) = mods::joint_session(&retail, &settings::exe_dir(), &s.pending) {
+                    mod_failure(&ui, e);
+                    return;
                 }
-                Err(e) => mod_failure(&ui, e),
+                s.joint = true;
+                s.pending = Default::default();
+                activate(&ui, &mut s);
+                refresh_binding(&ui, s.game.as_ref());
+            } else {
+                match mods::begin(&retail, &s.pending) {
+                    Ok(child) => {
+                        s.helper = Some(child);
+                        s.pending = Default::default();
+                        activate(&ui, &mut s);
+                        if !ui.get_can_record() {
+                            if let Err(e) = mods::recover(&settings::exe_dir(), &retail) {
+                                mod_failure(&ui, e);
+                            }
+                            s.helper.take();
+                            refresh_binding(&ui, s.game.as_ref());
+                            return;
+                        }
+                        connection::report_loader(
+                            Some(&retail),
+                            &connection::active_plugin(&settings::exe_dir()),
+                        );
+                        if ui.get_offer_association()
+                            && !ui.get_mod_dialog()
+                            && s.settings.association_pending
+                        {
+                            s.settings.association_pending = false;
+                            let _ = s.settings.save();
+                        }
+                        refresh_binding(&ui, s.game.as_ref());
+                    }
+                    Err(e) => mod_failure(&ui, e),
+                }
+            }
+            drop(s);
+            if resume && ui.get_can_record() {
+                ui.set_choosing_lab(false);
+                ui.invoke_resume_lab(true);
             }
         });
 

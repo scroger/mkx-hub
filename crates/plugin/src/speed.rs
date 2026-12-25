@@ -8,6 +8,12 @@ const fn pack(keys: PlaybackKeys) -> u64 {
 }
 static KEYS: AtomicU64 = AtomicU64::new(pack(PlaybackKeys::STANDARD));
 
+#[cfg(all(windows, feature = "in-game-overlay"))]
+pub(crate) fn numbers() -> [u8; 5] {
+    let [a, b, c, d, e, ..] = KEYS.load(Ordering::Relaxed).to_le_bytes();
+    [a, b, c, d, e]
+}
+
 pub(crate) fn change(old: usize, pressed: u8) -> usize {
     if pressed & 1 != 0 {
         old.saturating_sub(1)

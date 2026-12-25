@@ -34,6 +34,15 @@ pub(crate) struct Item {
 struct Plan {
     retail: PathBuf,
     files: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    temporary: Option<String>,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(crate) struct Review {
+    pub(crate) files: Vec<Item>,
+    pub(crate) needs_loader: bool,
+    pub(crate) frame_lab: bool,
 }
 
 // Reject ambiguous names before moving anything. The very same plan must
@@ -41,6 +50,10 @@ struct Plan {
 fn valid_plan(plan: &Plan) -> bool {
     let mut paths = std::collections::HashSet::new();
     !plan.files.is_empty()
+        && plan
+            .temporary
+            .as_ref()
+            .is_none_or(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
         && plan.files.iter().all(|item| {
             valid(&item.path)
                 && item.hash.len() == 64
@@ -179,7 +192,26 @@ fn open_item(path: &Path, relative: &Path, moving: bool) -> Result<(Item, File)>
     ))
 }
 
-pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Vec<Item>> {
+pub(crate) fn joint_session(retail: &Path, app: &Path, confirmed: &Review) -> Result<()> {
+    let _access = mkx_game::session::claim_game().map_err(error)?;
+    idle()?;
+    let current = scan(retail, app)?;
+    if current != *confirmed
+        || !current.frame_lab
+        || current.files.len() != 1
+        || current.needs_loader
+        || !connection::connected(retail, &connection::active_plugin(app))
+    {
+        return Err(tr!(
+            "Проверьте подключение хаба и файлы Frame Lab. Откройте хаб заново.",
+            "Check hub integration and the Frame Lab files. Reopen the hub."
+        )
+        .into());
+    }
+    idle()
+}
+
+pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Review> {
     plain(retail)?;
     let mut files = vec![];
     for path in local_plugins(retail).map_err(error)? {
@@ -187,7 +219,8 @@ pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Vec<Item>> {
         files.push(identify(&path, relative)?);
     }
     check_libraries(retail).map_err(|e|tr!(format, "Проверьте сторонние библиотеки или настройки загрузчика ({e}). Файлы оставлены на месте.", "Check third-party libraries or loader settings ({e}). Files left in place."))?;
-    if exists(&retail.join("dinput8.dll"))? {
+    let missing = !exists(&retail.join("dinput8.dll"))?;
+    if !missing {
         connection::verify_loader(retail)?;
         if exists(&retail.join("dinput8.ini"))?
             && !connection::connected(retail, &connection::active_plugin(app))
@@ -195,13 +228,14 @@ pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Vec<Item>> {
             return Err(connection::unverified_binding());
         }
     } else if !files.is_empty() {
-        return Err(tr!(
-            "Найдены ASI без проверенного загрузчика. Проверьте установку вручную.",
-            "Found ASI files without a verified loader. Check the installation manually."
-        )
-        .into());
+        check_location(app, retail)?;
+        connection::check_temporary(retail, &connection::active_plugin(app))?;
     }
-    Ok(files)
+    Ok(Review {
+        frame_lab: mkx_game::mods::frame_lab(retail),
+        needs_loader: missing && !files.is_empty(),
+        files,
+    })
 }
 
 fn idle() -> Result<()> {
@@ -313,6 +347,21 @@ pub(crate) fn backup_dir(app: &Path) -> Option<PathBuf> {
     (app.is_absolute() && plain(&dir).is_ok() && dir.is_dir()).then_some(dir)
 }
 
+// A successful restore leaves an empty journal directory. It must not
+// block uninstall or keep the installation folder occupied on reinstall.
+pub(crate) fn release_backup(app: &Path) -> Result<()> {
+    let dir = vault(app);
+    if exists(&dir)? {
+        // Non-recursive removal fails if any backup or plan still exists.
+        fs::remove_dir(&dir).map_err(error)?;
+    }
+    let parent = app.join("backups");
+    if exists(&parent)? {
+        let _ = fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
 fn slot(vault: &Path, i: usize) -> PathBuf {
     vault.join(format!("{i}.disabled"))
 }
@@ -384,6 +433,11 @@ pub(crate) fn recover(app: &Path, retail: &Path) -> Result<()> {
         return Err(unfinished());
     }
     check_slots(&base, plan.files.len())?;
+    if let Some(id) = &plan.temporary {
+        idle()?;
+        connection::finish_temporary(retail, &connection::active_plugin(app), id)
+            .map_err(|e| format!("{e}\n{}", base.display()))?;
+    }
     let mut errors = vec![];
     let mut missing = vec![];
     for (i, item) in plan.files.iter().enumerate() {
@@ -426,9 +480,12 @@ pub(crate) fn recover(app: &Path, retail: &Path) -> Result<()> {
     win::remove_on_close(&file).map_err(|e| format!("{} — {e}", journal.display()))
 }
 
+#[cfg(test)]
 fn stage(app: &Path, retail: &Path, files: Vec<Item>) -> Result<()> {
-    idle()?;
-    let base = vault(app);
+    stage_session(app, retail, files, None)
+}
+
+fn check_location(app: &Path, retail: &Path) -> Result<()> {
     let drive = |p: &Path| match p.components().next() {
         Some(Component::Prefix(x)) => match x.kind() {
             std::path::Prefix::Disk(d) => Some(d.to_ascii_uppercase()),
@@ -459,6 +516,18 @@ fn stage(app: &Path, retail: &Path, files: Vec<Item>) -> Result<()> {
         )
         .into());
     }
+    Ok(())
+}
+
+fn stage_session(
+    app: &Path,
+    retail: &Path,
+    files: Vec<Item>,
+    setup: Option<connection::Temporary>,
+) -> Result<()> {
+    idle()?;
+    let base = vault(app);
+    check_location(app, retail)?;
     for dir in [app.join("backups"), base.clone()] {
         if !exists(&dir)? {
             fs::create_dir(&dir).map_err(error)?;
@@ -468,6 +537,7 @@ fn stage(app: &Path, retail: &Path, files: Vec<Item>) -> Result<()> {
     let plan = Plan {
         retail: retail.to_owned(),
         files,
+        temporary: setup.as_ref().map(connection::Temporary::id).transpose()?,
     };
     let bytes = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
     if !valid_plan(&plan)
@@ -484,41 +554,78 @@ fn stage(app: &Path, retail: &Path, files: Vec<Item>) -> Result<()> {
     for (i, item) in plan.files.iter().enumerate() {
         transfer(item, &retail.join(&item.path), &slot(&base, i))?;
     }
+    if let Some(setup) = setup {
+        idle()?;
+        check_libraries(retail).map_err(error)?;
+        if !local_plugins(retail).map_err(error)?.is_empty() {
+            return Err(tr!("Обнаружены новые моды.", "New mods detected.").into());
+        }
+        setup.publish()?;
+    }
     Ok(())
 }
 
-pub(crate) fn begin(retail: &Path, confirmed: &[Item]) -> Result<Child> {
+pub(crate) fn begin(retail: &Path, confirmed: &Review) -> Result<Child> {
     let app = settings::exe_dir();
+    begin_in(&app, retail, confirmed, || {
+        // A crash of the desktop also closes the helper's stdin.
+        Command::new(std::env::current_exe().map_err(error)?)
+            .arg("--restore-mods")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(error)
+    })
+}
+
+fn begin_in<T>(
+    app: &Path,
+    retail: &Path,
+    confirmed: &Review,
+    start: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    idle()?;
+    let plugin = connection::active_plugin(app);
+    if confirmed.needs_loader {
+        // Synchronization takes the game lock itself. Recheck the entire
+        // review after acquiring that lock for the rest of the operation.
+        connection::sync_temporary(&plugin)?;
+    }
     let _access = mkx_game::session::claim_game().map_err(|_| {
         tr!(
             "Доступ к игре занят. Моды не изменены.",
             "Game access busy. Mods unchanged."
         )
+        .to_owned()
     })?;
-    let files = scan(retail, &app)?;
-    if files != confirmed {
+    let review = scan(retail, app)?;
+    if review.files.is_empty() || &review != confirmed {
         return Err(tr!(
-            "Список модов изменился. Повторите проверку.",
-            "The mod list changed. Check again."
+            "Моды или загрузчик изменились. Повторите проверку.",
+            "The mods or loader changed. Check again."
         )
         .into());
     }
     idle()?;
-    // The child's stdin closes even if the UI process terminates abnormally.
-    let helper = Command::new(std::env::current_exe().map_err(error)?)
-        .arg("--restore-mods")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(error)?;
-    let attempt = stage(&app, retail, files).and_then(|_| {
-        if scan(retail, &app)?.is_empty() {
-            idle()
-        } else {
-            Err(tr!("Обнаружены новые моды.", "New mods detected.").into())
+    let helper = start()?;
+    let setup = if review.needs_loader {
+        Some(connection::Temporary::reserve(retail, &plugin)?)
+    } else {
+        None
+    };
+    let attempt = stage_session(app, retail, review.files, setup).and_then(|_| {
+        if !scan(retail, app)?.files.is_empty() {
+            return Err(tr!("Обнаружены новые моды.", "New mods detected.").into());
         }
+        if review.needs_loader {
+            connection::verify_loader(retail)?;
+            if !connection::connected(retail, &plugin) {
+                return Err(connection::unverified_binding());
+            }
+        }
+        idle()
     });
     if let Err(e) = attempt {
-        return match recover(&app, retail) {
+        return match recover(app, retail) {
             Ok(()) => Err(e),
             Err(r) => Err(format!("{e} · {r}")),
         };
@@ -589,6 +696,124 @@ mod tests {
         fs::create_dir_all(&retail).unwrap();
         fs::create_dir(&app).unwrap();
         (root, retail, app)
+    }
+
+    #[test]
+    fn missing_loader_must_not_hide_a_foreign_configuration_or_damaged_package() {
+        let (_root, retail, app) = fixture();
+        assert_eq!(scan(&retail, &app).unwrap(), Review::default());
+        let mod_path = retail.join("original.asi");
+        fs::write(&mod_path, b"original").unwrap();
+        fs::write(app.join("MKX-Hub.asi"), b"module").unwrap();
+        fs::write(app.join("Ultimate-ASI-Loader.bin"), b"wrong").unwrap();
+        assert!(scan(&retail, &app).is_err());
+        let ini = retail.join("dinput8.ini");
+        fs::write(&ini, b"other settings").unwrap();
+        assert!(scan(&retail, &app).is_err());
+        assert_eq!(fs::read(&ini).unwrap(), b"other settings");
+        fs::write(retail.join("dinput8.dll"), b"unknown").unwrap();
+        assert!(scan(&retail, &app).is_err());
+        assert_eq!(fs::read(&mod_path).unwrap(), b"original");
+        assert!(!vault(&app).exists());
+    }
+
+    #[test]
+    #[ignore = "requires the local release payload"]
+    fn missing_loader_session_and_recovery() -> Result<()> {
+        let (_root, retail, app) = fixture();
+        let plugin = app.join("MKX-Hub.asi");
+        let payload = app.join("Ultimate-ASI-Loader.bin");
+        let dll = retail.join("dinput8.dll");
+        let ini = retail.join("dinput8.ini");
+        let base = vault(&app);
+        let sample = retail.join("sample.asi");
+        let nested = retail.join("scripts").join("Pack").join("Мод.ASI");
+        fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        fs::write(&nested, b"nested").unwrap();
+        fs::write(&sample, b"first").unwrap();
+        fs::write(&plugin, b"fixture").unwrap();
+        fs::copy(std::env::var_os("MKX_TEST_LOADER").unwrap(), &payload).unwrap();
+        let list = scan(&retail, &app)?;
+        assert!(list.needs_loader && list.files.len() == 2);
+        assert!(sample.exists() && nested.exists());
+        assert!(!dll.exists() && !ini.exists() && !base.exists());
+
+        // The confirmation describes one exact file set and loader state.
+        fs::write(&sample, b"changed").unwrap();
+        assert!(begin_in(&app, &retail, &list, || Ok(())).is_err());
+        fs::write(&sample, b"first").unwrap();
+        fs::copy(&payload, &dll).unwrap();
+        assert!(begin_in(&app, &retail, &list, || Ok(())).is_err());
+        let existing = scan(&retail, &app)?;
+        assert!(!existing.needs_loader);
+        fs::remove_file(&dll).unwrap();
+        assert!(begin_in(&app, &retail, &existing, || Ok(())).is_err());
+        assert!(sample.exists() && nested.exists() && !base.exists());
+        let list = scan(&retail, &app)?;
+        assert!(
+            begin_in(&app, &retail, &list, || Err::<(), _>(
+                "cannot start recovery".into()
+            ))
+            .is_err()
+        );
+        assert!(!dll.exists() && !ini.exists() && !base.exists());
+        let session = || begin_in(&app, &retail, &list, || Ok(()));
+        session()?;
+        assert!(!sample.exists() && !nested.exists());
+        assert!(connection::connected(&retail, &plugin));
+        connection::verify_loader(&retail)?;
+        recover(&app, &retail)?;
+        assert!(!dll.exists() && !ini.exists() && !base.join(JOURNAL).exists());
+        assert_eq!(fs::read(&nested).unwrap(), b"nested");
+        assert_eq!(fs::read(&sample).unwrap(), b"first");
+        recover(&app, &retail)?;
+
+        // The same bytes with a different file identity are not ours to delete.
+        session()?;
+        let original = app.join("prior.dll");
+        fs::rename(&dll, &original).unwrap();
+        fs::copy(&original, &dll).unwrap();
+        assert!(recover(&app, &retail).is_err());
+        assert!(dll.exists() && ini.exists() && base.join(JOURNAL).exists());
+        assert!(!sample.exists() && !nested.exists());
+        fs::remove_file(&dll).unwrap();
+        fs::rename(&original, &dll).unwrap();
+        let settings = fs::read(&ini).unwrap();
+        fs::write(&ini, b"foreign").unwrap();
+        assert!(recover(&app, &retail).is_err());
+        assert_eq!(fs::read(&ini).unwrap(), b"foreign");
+        fs::write(&ini, settings).unwrap();
+        recover(&app, &retail)?;
+        assert!(!dll.exists() && !ini.exists());
+
+        // A crash between publishing the INI and the loader leaves only the INI.
+        session()?;
+        fs::remove_file(&dll).unwrap();
+        recover(&app, &retail)?;
+        assert!(!ini.exists() && sample.exists() && nested.exists());
+        // A preinstalled verified loader must survive normal isolation.
+        fs::copy(&payload, &dll).unwrap();
+        let confirmed = scan(&retail, &app)?;
+        begin_in(&app, &retail, &confirmed, || Ok(()))?;
+        recover(&app, &retail)?;
+        assert!(dll.exists() && !ini.exists());
+        assert_eq!(fs::read(&sample).unwrap(), b"first");
+        Ok(())
+    }
+
+    #[test]
+    fn only_empty_mod_backups_can_be_released() {
+        let (_root, _retail, app) = fixture();
+        let base = vault(&app);
+        release_backup(&app).unwrap();
+        fs::create_dir_all(&base).unwrap();
+        let file = slot(&base, 0);
+        fs::write(&file, b"retained").unwrap();
+        assert!(release_backup(&app).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"retained");
+        fs::remove_file(file).unwrap();
+        release_backup(&app).unwrap();
+        assert!(!app.join("backups").exists());
     }
 
     #[test]
@@ -708,6 +933,7 @@ mod tests {
             let plan = Plan {
                 retail,
                 files: files.into(),
+                temporary: None,
             };
             let bytes = serde_json::to_vec(&plan).unwrap();
             let _journal = publish_plan(&base, |file| {
@@ -775,6 +1001,7 @@ mod tests {
         let plan = Plan {
             retail: retail.clone(),
             files: items,
+            temporary: None,
         };
         let bytes = serde_json::to_vec(&plan).unwrap();
         let journal = publish_plan(&base, |file| file.write_all(&bytes)).unwrap();
