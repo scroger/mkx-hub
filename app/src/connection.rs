@@ -387,6 +387,15 @@ enum Loader {
 }
 
 fn prepare(retail: &Path, plugin: &Path, bound: bool) -> Result<Loader, String> {
+    prepare_checked(retail, plugin, bound, false)
+}
+
+fn prepare_checked(
+    retail: &Path,
+    plugin: &Path,
+    bound: bool,
+    confirmed_lab: bool,
+) -> Result<Loader, String> {
     config(plugin)?;
     mods::plain(retail)?;
     if (bound && !connected(retail, plugin))
@@ -401,7 +410,12 @@ fn prepare(retail: &Path, plugin: &Path, bound: bool) -> Result<Loader, String> 
             "Conflicting settings or library ({e})."
         )
     })?;
-    if !(bound
+    if confirmed_lab {
+        let local = mkx_game::mods::local_plugins(retail).map_err(|e| e.to_string())?;
+        if local.len() != 1 || !mkx_game::mods::frame_lab(retail) {
+            return Err(unverified_binding());
+        }
+    } else if !(bound
         && mkx_game::mods::only_frame_lab(retail, mkx_log::loader::SIZE, mkx_log::loader::SHA256))
         && !mkx_game::mods::local_plugins(retail)
             .map_err(|e| e.to_string())?
@@ -641,15 +655,37 @@ fn create_pending(path: &Path) -> Result<File, String> {
 
 pub(crate) fn change(retail: &Path, plugin: &Path, disconnect: bool) -> Result<(), String> {
     let ini = retail.join("dinput8.ini");
-    let mut bytes = config(plugin)?;
     if disconnect {
-        return detach(retail, &ini, &bytes);
+        return detach(retail, &ini, &config(plugin)?);
     }
+    connect(retail, plugin, false)
+}
+
+pub(crate) fn connect_lab(
+    retail: &Path,
+    app: &Path,
+    confirmed: &mods::Review,
+) -> Result<(), String> {
+    let plugin = active_plugin(app);
+    mods::verify_lab_review(retail, app, confirmed)?;
+    sync_module(&source_plugin(&plugin), &plugin)?;
+    let _access = mkx_game::session::claim_game().map_err(|_| unverified_binding())?;
+    mods::verify_lab_review(retail, app, confirmed)?;
+    connect(retail, &plugin, true)
+}
+
+fn connect(retail: &Path, plugin: &Path, confirmed_lab: bool) -> Result<(), String> {
+    let ini = retail.join("dinput8.ini");
+    let mut bytes = config(plugin)?;
     let dll = retail.join("dinput8.dll");
     // Keep an existing loader locked against replacement until the INI is complete.
     let repair = connected(retail, plugin) && !mods::exists(&dll)?;
-    let loader = prepare(retail, plugin, repair)?;
-    sync_module(&source_plugin(plugin), plugin)?;
+    let loader = prepare_checked(retail, plugin, repair, confirmed_lab)?;
+    if !confirmed_lab {
+        sync_module(&source_plugin(plugin), plugin)?;
+    } else if super::win::checked_pid()?.is_some() {
+        return Err(unverified_binding());
+    }
     // A user may have deleted only the DLL. In that case preserve the exact
     // binding and replace just its ownership suffix through the same handle.
     let mut file = if repair {

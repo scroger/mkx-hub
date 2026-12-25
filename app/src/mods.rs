@@ -192,23 +192,26 @@ fn open_item(path: &Path, relative: &Path, moving: bool) -> Result<(Item, File)>
     ))
 }
 
-pub(crate) fn joint_session(retail: &Path, app: &Path, confirmed: &Review) -> Result<()> {
-    let _access = mkx_game::session::claim_game().map_err(error)?;
+pub(crate) fn verify_lab_review(retail: &Path, app: &Path, confirmed: &Review) -> Result<()> {
     idle()?;
     let current = scan(retail, app)?;
-    if current != *confirmed
-        || !current.frame_lab
-        || current.files.len() != 1
-        || current.needs_loader
-        || !connection::connected(retail, &connection::active_plugin(app))
-    {
+    if current != *confirmed || !current.frame_lab || current.files.len() != 1 {
         return Err(tr!(
-            "Проверьте подключение хаба и файлы Frame Lab. Откройте хаб заново.",
-            "Check hub integration and the Frame Lab files. Reopen the hub."
+            "Файлы Frame Lab или загрузчика изменились. Откройте хаб заново.",
+            "Frame Lab or loader files changed. Reopen the hub."
         )
         .into());
     }
     idle()
+}
+
+pub(crate) fn joint_session(retail: &Path, app: &Path, confirmed: &Review) -> Result<()> {
+    let _access = mkx_game::session::claim_game().map_err(error)?;
+    verify_lab_review(retail, app, confirmed)?;
+    if confirmed.needs_loader || !connection::connected(retail, &connection::active_plugin(app)) {
+        return Err(connection::unverified_binding());
+    }
+    Ok(())
 }
 
 pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Review> {
@@ -219,6 +222,7 @@ pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Review> {
         files.push(identify(&path, relative)?);
     }
     check_libraries(retail).map_err(|e|tr!(format, "Проверьте сторонние библиотеки или настройки загрузчика ({e}). Файлы оставлены на месте.", "Check third-party libraries or loader settings ({e}). Files left in place."))?;
+    let frame_lab = !files.is_empty() && mkx_game::mods::frame_lab(retail);
     let missing = !exists(&retail.join("dinput8.dll"))?;
     if !missing {
         connection::verify_loader(retail)?;
@@ -227,12 +231,17 @@ pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Review> {
         {
             return Err(connection::unverified_binding());
         }
+    } else if frame_lab && files.len() == 1 {
+        let plugin = connection::active_plugin(app);
+        if !connection::connected(retail, &plugin) {
+            connection::check_temporary(retail, &plugin)?;
+        }
     } else if !files.is_empty() {
         check_location(app, retail)?;
         connection::check_temporary(retail, &connection::active_plugin(app))?;
     }
     Ok(Review {
-        frame_lab: mkx_game::mods::frame_lab(retail),
+        frame_lab,
         needs_loader: missing && !files.is_empty(),
         files,
     })

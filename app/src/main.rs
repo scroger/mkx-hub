@@ -2420,6 +2420,19 @@ mod app {
             };
             let retail = game.retail.clone();
             let resume = ui.get_choosing_lab();
+            if s.pending.frame_lab && s.pending.files.len() == 1 && !resume {
+                if together || !ui.get_lab_setup() {
+                    return;
+                }
+                let app = settings::exe_dir();
+                if let Err(e) = connection::connect_lab(&retail, &app, &s.pending) {
+                    mod_failure(&ui, e);
+                    return;
+                }
+                refresh_binding(&ui, s.game.as_ref());
+                prepare(&ui, &mut s);
+                return;
+            }
             if together {
                 if let Err(e) = mods::joint_session(&retail, &settings::exe_dir(), &s.pending) {
                     mod_failure(&ui, e);

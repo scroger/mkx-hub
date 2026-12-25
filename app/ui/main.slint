@@ -756,6 +756,7 @@ export component MainWindow inherits Window {
     callback exit-launcher();
     in property <bool> frame-lab-active;
     property <bool> can-join-lab: root.frame-lab-only && root.connected && !root.mods-need-loader;
+    out property <bool> lab-setup: root.frame-lab-only && !root.can-join-lab && root.mod-error == "";
     callback confirm-mods(bool);
     out property <bool> lab-pending: root.can-join-lab && root.mod-error == "" && root.asset-dir != "";
     in-out property <bool> choosing-lab;
@@ -1048,7 +1049,7 @@ export component MainWindow inherits Window {
                     if self.error-message != "" { exit-mods.focus(); }
                 }
                 width: min(Theme.mods-width, root.width - Theme.dialog-span);
-                height: min(root.choosing-lab && root.mod-error == "" ? Theme.frame-lab-dialog-height : Theme.mods-height, root.height - Theme.dialog-span);
+                height: min((root.choosing-lab || root.lab-setup) && root.mod-error == "" ? Theme.frame-lab-dialog-height : Theme.mods-height, root.height - Theme.dialog-span);
                 x: (root.width - self.width)/2;
                 y: (root.height - self.height)/2;
                 border-radius: Theme.dialog-radius;
@@ -1065,10 +1066,12 @@ export component MainWindow inherits Window {
                             : Locale.text("Обнаружены сторонние моды", "Third-party mods detected");
                         color: Theme.text; font-size: Theme.title-size; font-weight: Theme.semibold; }
                     Text { text: root.mod-error != "" ? Locale.text("Подключение приостановлено. Проверьте файлы и откройте лаунчер заново.", "Connection paused. Check the files and reopen the launcher.")
-                            : root.can-join-lab ? Locale.text("С Frame Lab можно тренироваться и разбирать повторы. Перед сетевой игрой закройте MKX и запустите её из хаба без Frame Lab. После выхода из игры хаб вернёт отключённый мод.", "Use Frame Lab for practice and replay analysis. For online play, close MKX and choose Without Frame Lab. The hub restores a disabled mod when MKX closes, or when you exit the hub if you skipped the game.")
-                            : root.frame-lab-detected ? (root.frame-lab-only
-                                ? Locale.text("Хаб отключит Frame Lab на весь сеанс, включая сетевую игру. ", "The hub will disable Frame Lab for the entire session, including online play. ")
-                                : Locale.text("Хаб отключит все моды из списка на весь сеанс, включая сетевую игру. ", "The hub will disable all listed mods for the entire session, including online play. "))
+                            : root.can-join-lab ? Locale.text("С Frame Lab можно тренироваться и разбирать повторы. Не играйте с модом по сети. Для сетевой игры закройте MKX и запустите её из хаба, выбрав «Без Frame Lab». После выхода из игры хаб вернёт отключённый мод.", "Use Frame Lab for practice and replays. Do not play online with the mod. Close MKX and restart it from the hub by choosing “Without Frame Lab” first. The hub restores the disabled mod when MKX closes.")
+                            : root.lab-setup ? (root.mods-need-loader
+                                ? Locale.text("Хаб установит загрузчик и подключится к игре. Frame Lab будет загружаться и при запуске из Steam. ", "The hub will install the loader and connect to MKX. Frame Lab will also load when you start the game from Steam. ")
+                                : Locale.text("Хаб подключится к игре, сохранив Frame Lab. При запуске MKX из хаба можно выбрать, включать ли мод. ", "The hub will connect to MKX and keep Frame Lab installed. Choose whether to use the mod when starting MKX from the hub. "))
+                              + Locale.text("Не играйте с модом по сети. Для сетевой игры закройте MKX и запустите её из хаба, выбрав «Без Frame Lab».", "Do not play online with the mod. Close MKX, launch it from the hub and choose “Without Frame Lab” before going online.")
+                            : root.frame-lab-detected ? Locale.text("Хаб отключит все моды из списка на весь сеанс, включая сетевую игру. ", "The hub will disable all listed mods for the entire session, including online play. ")
                               + (root.mods-need-loader ? Locale.text("Загрузчик из комплекта будет установлен временно. ", "The included loader will be installed temporarily. ") : "")
                               + Locale.text("После закрытия MKX хаб вернёт файлы. Если игру не запускали, выйдите из хаба через трей.", "The hub restores the files when MKX closes. If you skip the game, exit the hub from the system tray.")
                             : root.mods-need-loader ? Locale.text("Для записи и просмотра матчей хаб временно отключит моды из списка и установит загрузчик из комплекта. После закрытия игры хаб уберёт загрузчик и вернёт моды. Если не запускали игру, выберите «Выход» в трее хаба.", "To record and watch matches, the hub will temporarily disable the listed mods and install the included loader. When you close the game, it will remove the loader and restore your mods. If you skip the game, choose Exit in the hub’s tray menu.")
@@ -1110,16 +1113,17 @@ export component MainWindow inherits Window {
                             text: Locale.text("Скопировать путь к резерву", "Copy backup folder path");
                             clicked => { compatibility.copy-result = root.copy-text(root.mod-backup) ? 1 : -1; }
                         }
-                        exit-mods := DialogButton { init => { self.focus(); } text: root.choosing-lab && root.mod-error == "" ? Locale.text("Отмена", "Cancel") : Locale.text("Выйти", "Exit"); clicked => { root.cancel-dialog(); } }
+                        exit-mods := DialogButton { visible: !root.lab-setup; init => { if !root.lab-setup { self.focus(); } } text: root.choosing-lab && root.mod-error == "" ? Locale.text("Отмена", "Cancel") : Locale.text("Выйти", "Exit"); clicked => { root.cancel-dialog(); } }
                         if root.mod-error == "" && root.can-join-lab: DialogButton {
                             text: Locale.text("С Frame Lab", "With Frame Lab");
                             enabled: !root.game-running;
                             clicked => { root.confirm-mods(true); }
                         }
                         if root.mod-error == "": DialogButton {
-                            text: root.can-join-lab ? Locale.text("Без Frame Lab", "Without Frame Lab")
+                            init => { if root.lab-setup { self.focus(); } }
+                            text: root.lab-setup ? Locale.text("Продолжить", "Continue")
+                                : root.can-join-lab ? Locale.text("Без Frame Lab", "Without Frame Lab")
                                 : root.mods-need-loader ? Locale.text("Подключить на сеанс", "Connect for this session")
-                                : root.frame-lab-only ? Locale.text("Отключить Frame Lab на сеанс", "Disable Frame Lab for this session")
                                 : Locale.text("Продолжить без модов", "Continue without mods");
                             primary: true;
                             enabled: !root.game-running;
