@@ -145,7 +145,7 @@ impl Plugin {
 /// of the same key on this connection or the next one.
 pub(crate) fn persist(event: &mkx_record::history::Observation) -> Result<bool, ()> {
     let key = event.key;
-    let Some(session) = mkx_game::session::Session::current(&crate::settings::exe_dir()) else {
+    let Some(session) = mkx_game::session::Session::current(&crate::settings::data_dir()) else {
         return Ok(false);
     };
     let active = || session.accepts(key.session, key.start);

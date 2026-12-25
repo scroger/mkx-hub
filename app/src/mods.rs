@@ -190,7 +190,7 @@ pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Vec<Item>> {
     if exists(&retail.join("dinput8.dll"))? {
         connection::verify_loader(retail)?;
         if exists(&retail.join("dinput8.ini"))?
-            && !connection::connected(retail, &app.join("MKX-Hub.asi"))
+            && !connection::connected(retail, &connection::active_plugin(app))
         {
             return Err(connection::unverified_binding());
         }

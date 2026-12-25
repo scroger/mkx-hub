@@ -47,3 +47,40 @@ mod protected;
 pub use protected::{Problem, enable, problem};
 #[cfg(windows)]
 pub(super) use protected::{active, open_read, write};
+
+/// Check a staged beta.1 library before publishing it. Only folder references
+/// move. The journal and the original installation stay unchanged.
+#[cfg(windows)]
+pub fn verify_migration(
+    staged: &std::path::Path,
+    old: &std::path::Path,
+    target: &std::path::Path,
+) -> Result<()> {
+    let (mut db, key) = storage::open(staged, false)?;
+    crate::index::configure(&db)?;
+    if crate::index::version(&db)? != crate::index::VERSION {
+        return Err(Problem::Storage.into());
+    }
+    let marker = key.anchor(staged)?.ok_or(Problem::Integrity)?;
+    let tx = db.transaction()?;
+    journal::verify(&tx, &key, marker)?;
+    let check: String = tx.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        return Err(Problem::Storage.into());
+    }
+    let old_id = crate::trash::folder_id(old)?;
+    let new_id = crate::publish::hash(target.as_os_str().as_encoded_bytes());
+    tx.execute(
+        "UPDATE recordings SET folder=?1 WHERE folder=?2",
+        (&new_id, &old_id),
+    )?;
+    if tx.table_exists(None, "deleted_copies")? {
+        tx.execute(
+            "UPDATE deleted_copies SET folder=?1 WHERE folder=?2",
+            (&new_id, &old_id),
+        )?;
+    }
+    tx.commit()?;
+    db.close().map_err(|(_, err)| err)?;
+    Ok(())
+}

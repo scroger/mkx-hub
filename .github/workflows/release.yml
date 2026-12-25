@@ -2,7 +2,7 @@ name: Release
 
 # A tag vX.Y.Z builds the release and creates a DRAFT GitHub release.
 # The maintainer then signs SHA256SUMS locally (the signing key is never stored on GitHub),
-# uploads SHA256SUMS.minisig and publishes the draft.
+# signs the installer separately, uploads both signatures and publishes the draft.
 
 on:
   push:
@@ -59,6 +59,11 @@ jobs:
         with:
           name: dist
           path: dist
+      - name: Build per-user installer from the release ZIP
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nsis
+          ./scripts/setup.sh "$VERSION"
       - name: Checksums
         working-directory: dist
         run: |
@@ -68,7 +73,9 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
-          subject-path: dist/*.zip
+          subject-path: |
+            dist/*.zip
+            dist/*-Setup.exe
       - name: Release notes
         run: |
           {
@@ -86,4 +93,4 @@ jobs:
           case "$VERSION" in *-*) pre="--prerelease" ;; esac
           gh release create "v$VERSION" --draft $pre --verify-tag \
             --title "MKX Hub $VERSION" --notes-file notes.md \
-            dist/*.zip dist/SHA256SUMS
+            dist/*.zip dist/*-Setup.exe dist/SHA256SUMS

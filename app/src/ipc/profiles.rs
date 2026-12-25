@@ -118,7 +118,7 @@ pub(crate) fn game_exited() {
     }
 }
 fn valid(session: [u8; 16]) -> bool {
-    mkx_game::session::Session::current(&crate::settings::exe_dir())
+    mkx_game::session::Session::current(&crate::settings::data_dir())
         .and_then(|s| s.for_client(std::process::id()))
         == Some(session)
 }

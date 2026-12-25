@@ -37,7 +37,7 @@ slint = { version = "1.19", default-features = false, features = [
     "renderer-software",
     "renderer-femtovg",
 ] }
-rfd = "0.18"
+rfd = { version = "0.18", features = ["common-controls-v6"] }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",

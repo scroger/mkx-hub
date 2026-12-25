@@ -108,6 +108,18 @@ In Match History, choose **Summary** to see your profile results with the curren
 
 Under **Settings → Match History**, you can enable double-click opening for `.mkxr` or change the recordings folder. To move recordings, allow space for a full copy. Trash and backups stay in the previous folder.
 
+Open **Start → MKX Hub**. To find the files, enter `%LOCALAPPDATA%\MKX Hub` in the address bar in File Explorer.
+
+| Folder | Contents |
+| --- | --- |
+| `app` | Application, game integration files and uninstaller |
+| `data` | Settings, logs and the `records` folder for history and replays |
+| `plugin` | Active game module after you connect the game |
+
+On first launch, choose **Copy** to bring over your previous library. The originals stay in place. A separate recordings folder stays in use. For a backup, exit the hub from the system tray and copy the entire `data` folder and any separate replay folder. To uninstall, exit the hub from the system tray and close MKX. Choose **Windows Settings → Apps → Installed apps → MKX Hub → Uninstall** or run `%LOCALAPPDATA%\MKX Hub\app\Uninstall.exe`. Your library stays in place.
+
+Two ZIPs are still included for compatibility with the earlier updater. You do not need to download them manually. For isolated tests, extract the app ZIP to an empty writable folder. Before launching it, create an empty `MKX-Hub.test` file next to the EXE. This copy keeps its data in that folder. The game itself is still shared, so close both the game and the hub before switching copies.
+
 **Your online match history won’t carry over if you reinstall Windows or move the hub to another PC.** Keep the `.mkxr` files for replays you want to watch on another PC.
 
 ## Settings
@@ -118,7 +130,7 @@ Close MKX. Under **Settings → Game → Set up**, choose **Install** or **Conne
 
 If the hub finds other mods, check the list. **Continue without mods** temporarily moves the listed ASI files to `backups/mods` next to the hub. The game and hub must be on the same drive. Mods return when you close the game. If you never started the game, exit the hub from the system tray. After a crash, reopen the hub from the same folder. Wait for mods to return before moving the hub.
 
-Before moving or removing the hub, close MKX, choose **Disconnect** and turn off startup with Windows. The hub leaves third-party or modified loaders in place.
+If you use the ZIP version, close MKX, select **Disconnect** and turn off automatic startup before deleting its folder. To remove an installed copy, use Windows Settings.
 
 ### Window and game
 

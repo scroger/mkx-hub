@@ -22,6 +22,8 @@ mod settings;
 #[cfg(windows)]
 mod startup;
 #[cfg(windows)]
+mod storage;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod upgrade;
@@ -46,6 +48,20 @@ mod ui {
 #[cfg(windows)]
 fn main() -> Result<(), slint::PlatformError> {
     settings::Language::System.apply();
+    let updating = std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == upgrade::START || s == upgrade::HIDDEN);
+    if settings::select_data_dir(updating).is_err() {
+        storage::unavailable(None);
+        return Ok(());
+    }
+    if std::env::args_os().len() == 2
+        && std::env::args_os()
+            .nth(1)
+            .is_some_and(|s| s == "--prepare-uninstall")
+    {
+        std::process::exit(i32::from(storage::disconnect_for_removal().is_err()));
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == "--restore-mods")
@@ -59,9 +75,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let play = std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == upgrade::PLAY);
-    let updated = std::env::args_os()
-        .nth(1)
-        .is_some_and(|s| s == upgrade::START || s == upgrade::HIDDEN);
+    let updated = updating;
     let background = std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == startup::ARG || s == upgrade::HIDDEN);
@@ -87,6 +101,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let Some(pipe) = claim else {
             return Ok(None);
         };
+        if !storage::prepare(background) {
+            return Ok(None);
+        }
         let boot = if updated {
             Some((pipe, upgrade::Boot::Updated))
         } else if path.is_none() {
@@ -102,7 +119,7 @@ fn main() -> Result<(), slint::PlatformError> {
             // component and its state, and recreates the native window on show.
             // SAFETY: Windows only, before UI and worker threads start.
             unsafe { std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1") };
-            let _ = mkx_log::start(&settings::exe_dir(), mkx_log::Component::Launcher);
+            let _ = mkx_log::start(&settings::data_dir(), mkx_log::Component::Launcher);
             mkx_log::log!(
                 "launcher {} started background={background}",
                 env!("CARGO_PKG_VERSION")
@@ -871,8 +888,8 @@ mod app {
                         );
                         ui.invoke_refresh_archive();
                     } else if removed == Err(true) {
-                        ui.set_edit_error(tr!("Запись осталась на месте. Не удалось сохранить историю. Проверьте свободное место и доступ к папке хаба.",
-                            "Recording kept. Could not save match history. Check free space and access to the hub folder.").into());
+                        ui.set_edit_error(tr!("Запись осталась на месте. Не удалось сохранить историю. Проверьте свободное место и доступ к папке данных хаба.",
+                            "Recording kept. Could not save match history. Check free space and access to the hub data folder.").into());
                     } else {
                         ui.set_edit_error(
                             tr!("Файл изменился или недоступен. Проверьте запись и права на папку.", "File changed or unavailable. Check the recording and folder permissions.")
@@ -989,7 +1006,7 @@ mod app {
             ui.set_binding_error(SharedString::default());
             return;
         };
-        let plugin = settings::exe_dir().join("MKX-Hub.asi");
+        let plugin = connection::active_plugin(&settings::exe_dir());
         let bound = connection::connected(&game.retail, &plugin);
         ui.set_connected(bound);
         // Detect a missing launcher module early. Defer the full scan for unbound games.
@@ -1418,8 +1435,8 @@ mod app {
                         }
                         Err(()) if !WARNED.swap(true, Ordering::AcqRel) => {
                             let _=weak.upgrade_in_event_loop(|ui|ui.invoke_notify(NoticeKind::Warning,
-                                tr!("Не удалось сохранить матч в истории. Проверьте доступ к папке records рядом с лаунчером. Пока игра открыта, лаунчер повторит попытку.",
-                                "Could not save match history. Check access to the records folder next to the launcher. The launcher will retry while the game is open.").into()));
+                                tr!("Не удалось сохранить матч в истории. Проверьте доступ к папке истории матчей. Пока игра открыта, лаунчер повторит попытку.",
+                                "Could not save match history. Check access to the match history folder. The launcher will retry while the game is open.").into()));
                         }
                         Err(()) => {}
                     }
@@ -1647,7 +1664,7 @@ mod app {
             return;
         };
         let result = desktop
-            .activate(&settings::exe_dir())
+            .activate(&settings::data_dir())
             .and_then(|_| desktop.configure(s.settings.recording.filter()));
         log!("session activation ok={}", result.is_ok());
         if let Err(e) = result {
@@ -1701,7 +1718,7 @@ mod app {
         mkx_log::environment::mod_count(None);
         connection::report_loader(
             s.game.as_ref().map(|g| g.retail.as_path()),
-            &settings::exe_dir().join("MKX-Hub.asi"),
+            &connection::active_plugin(&settings::exe_dir()),
         );
         mkx_log::mods(std::iter::empty());
         let Some(game) = &s.game else { return };
@@ -1712,6 +1729,20 @@ mod app {
             // Let the waiting recovery helper proceed once the game exits.
             s.desktop.take();
             return;
+        }
+        if game.build.is_some() {
+            let plugin = connection::active_plugin(&app);
+            match connection::refresh_module(&game.retail, &plugin) {
+                Ok(true) => {
+                    connection::report_loader(Some(&game.retail), &plugin);
+                    refresh_binding(ui, Some(game));
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    mod_failure(ui, e);
+                    return;
+                }
+            }
         }
         match mods::scan(&game.retail, &app) {
             Err(e) => {
@@ -1750,7 +1781,7 @@ mod app {
     fn update_game(ui: &MainWindow, state: &mut State, pid: Option<u32>) {
         if let Some(pid) = pid {
             let weak = ui.as_weak();
-            state.game_watch = win::watch_exit(pid, settings::exe_dir(), move |exited| {
+            state.game_watch = win::watch_exit(pid, settings::data_dir(), move |exited| {
                 let _ =
                     weak.upgrade_in_event_loop(move |ui| ui.invoke_game_exited(pid as i32, exited));
             })
@@ -1838,7 +1869,7 @@ mod app {
         resume_play: bool,
         living_color: bool,
     ) -> Result<(), slint::PlatformError> {
-        // Register the portable history before the first database worker starts.
+        // Register the history before the first database worker starts.
         mkx_archive::protect_history(settings::history_dir());
         // Select before Slint creates a window or probes the OpenGL driver.
         // By default Winit tries FemtoVG with the built-in software fallback.
@@ -1940,21 +1971,11 @@ mod app {
                     let _ = settings.save();
                 }
                 if let Err(e) = settings.initialize() {
-                    if e.kind() == std::io::ErrorKind::PermissionDenied {
-                        ui.set_settings_warning(tr!(
-                            "Настройки не сохранены. Проверьте права на settings.json и папку лаунчера.",
-                            "Settings were not saved. Check write access to settings.json and the launcher folder."
-                        ).into());
-                    } else {
-                        ui.set_settings_warning(
-                            tr!(
-                                format,
-                                "Не удалось сохранить settings.json. {e}",
-                                "Could not save settings.json. {e}"
-                            )
-                            .into(),
-                        );
-                    }
+                    log!("could not initialize settings: {:?}", e.kind());
+                    ui.set_settings_warning(tr!(
+                        "Не удалось сохранить настройки. Проверьте свободное место и доступ к папке данных хаба.",
+                        "Could not save settings. Check free disk space and access to the hub data folder."
+                    ).into());
                 }
                 if settings.associated
                     && matches!(
@@ -2046,7 +2067,7 @@ mod app {
             if ui.get_reviewing() {
                 return;
             }
-            if let Some(report) = mkx_log::latest_report(&settings::exe_dir()) {
+            if let Some(report) = mkx_log::latest_report(&settings::data_dir()) {
                 let seen =
                     s.borrow().settings.dismissed_report.as_deref() == Some(report.name.as_str());
                 ui.set_report_pending(!seen);
@@ -2842,7 +2863,7 @@ mod app {
             }
             ui.set_offer_plugin(false);
             let disconnect = !from_prompt && ui.get_connected();
-            let plugin = settings::exe_dir().join("MKX-Hub.asi");
+            let plugin = connection::active_plugin(&settings::exe_dir());
             let result = connection::change(&game.retail, &plugin, disconnect);
             connection::report_loader(Some(&game.retail), &plugin);
             log!(
@@ -3042,7 +3063,7 @@ mod app {
             let game = state.game.as_ref().map(|g| g.root.clone());
             let mut next = old.clone();
             let dir = PathBuf::from(ui.get_new_folder().as_str());
-            next.archive_dir = (dir != settings::exe_dir().join("records")).then_some(dir.clone());
+            next.archive_dir = (dir != settings::history_dir()).then_some(dir.clone());
             ui.set_switching(true);
             ui.set_folder_error(SharedString::default());
             let weak = ui.as_weak();
@@ -3088,8 +3109,7 @@ mod app {
             let mut state = s.borrow_mut();
             let previous = ui.get_archive_dir();
             let dir = PathBuf::from(ui.get_new_folder().as_str());
-            state.settings.archive_dir =
-                (dir != settings::exe_dir().join("records")).then_some(dir);
+            state.settings.archive_dir = (dir != settings::history_dir()).then_some(dir);
             ui.set_new_folder(SharedString::default());
             rescan(&ui, &mut state);
             if partial {
@@ -3102,12 +3122,26 @@ mod app {
         let weak = ui.as_weak();
         ui.on_open_logs(move || {
             let Some(ui) = weak.upgrade() else { return };
-            let root = settings::exe_dir();
+            let root = settings::data_dir();
             let opened = mkx_log::directory(&root).is_ok_and(|dir| win::open_folder(&dir));
             if !opened {
-                ui.invoke_notify(NoticeKind::Warning, tr!("Не удалось открыть папку логов. Проверьте доступ к папке logs рядом с лаунчером.", "Could not open the logs folder. Check access to logs next to the launcher.").into());
+                ui.invoke_notify(
+                    NoticeKind::Warning,
+                    tr!(
+                        "Не удалось открыть папку логов. Проверьте доступ к папке журналов хаба.",
+                        "Could not open the logs folder. Check access to the logs in the hub data folder."
+                    )
+                    .into(),
+                );
             } else if mkx_log::start(&root, mkx_log::Component::Launcher).is_err() {
-                ui.invoke_notify(NoticeKind::Warning, tr!("Папка открыта, но запись лога недоступна.", "Folder opened, but logging is unavailable.").into());
+                ui.invoke_notify(
+                    NoticeKind::Warning,
+                    tr!(
+                        "Папка открыта, но запись лога недоступна.",
+                        "Folder opened, but logging is unavailable."
+                    )
+                    .into(),
+                );
             } else {
                 log!("logs folder opened");
             }

@@ -114,6 +114,232 @@ fn binding(mut file: &File, expected: &[u8]) -> Option<Vec<u8>> {
     Some(suffix.to_vec())
 }
 
+// Recognize only the exact UTF-16 document we emit, never arbitrary INI
+// syntax. Do not follow a path supplied by another application's config.
+fn own_document(mut f: &File, dll: &File) -> Option<(std::path::PathBuf, Vec<u8>)> {
+    let len = f.metadata().ok()?.len();
+    if len == 0 || len > 65536 || !len.is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = vec![0; len as usize];
+    f.read_exact(&mut bytes).ok()?;
+    let units = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect::<Vec<_>>();
+    let doc = String::from_utf16(&units).ok()?;
+    let path = doc
+        .strip_prefix("\u{feff}; MKX Hub v1\r\n[GlobalSets]\r\nLoadExtraPlugins=")?
+        .split_once("\r\n")?
+        .0;
+    let plugin = Path::new(path);
+    if !matches!(plugin.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+        || path[2..].contains([':', '/', '\0'])
+        || path.split('\\').any(|p| matches!(p, "." | ".."))
+        || !path.ends_with("\\MKX-Hub.asi")
+    {
+        return None;
+    }
+    let mut expected = config(plugin).ok()?;
+    if bytes != expected {
+        expected.extend(marker(dll).ok()?);
+        if bytes != expected {
+            return None;
+        }
+    }
+    Some((plugin.to_path_buf(), bytes))
+}
+
+pub(crate) fn previous_copy(retail: &Path) -> Option<std::path::PathBuf> {
+    let ini = retail.join("dinput8.ini");
+    mods::plain(&ini).ok()?;
+    let dll = checked_loader(retail).ok()?;
+    let f = read_loader(&ini).ok()?;
+    marker(&f).ok()?;
+    let (path, _) = own_document(&f, &dll)?;
+    Some(path.parent()?.to_owned())
+}
+
+fn write_binding(mut f: &File, bytes: &[u8]) -> std::io::Result<()> {
+    f.rewind()?;
+    f.write_all(bytes)?;
+    f.set_len(bytes.len() as u64)?;
+    f.sync_all()
+}
+
+/// Move only a verified hub binding. The file stays exclusively open from
+/// the identity check through the update and any rollback.
+pub(crate) fn follow_copy(retail: &Path, plugin: &Path) -> Result<bool, String> {
+    let ini = retail.join("dinput8.ini");
+    if !mods::exists(&ini)? || connected(retail, plugin) {
+        return Ok(false);
+    }
+    let Some(previous) = previous_copy(retail) else {
+        return Ok(false);
+    };
+    let access_error = || {
+        tr!(
+            "Чтобы сменить папку хаба, закройте MKX и снова откройте хаб.",
+            "To switch hub folders, close MKX and reopen the hub."
+        )
+        .to_owned()
+    };
+    let _access = mkx_game::session::claim_game().map_err(|_| access_error())?;
+    if super::win::checked_pid()?.is_some() {
+        return Err(access_error());
+    }
+    mods::plain(plugin)?;
+    if !plugin.is_file()
+        || plugin.file_name() != Some(std::ffi::OsStr::new("MKX-Hub.asi"))
+        || !mkx_game::mods::local_plugins(retail).is_ok_and(|v| v.is_empty())
+        || mkx_game::mods::check_libraries(retail).is_err()
+    {
+        return Ok(false);
+    }
+    let dll = checked_loader(retail)?;
+    mods::plain(&ini)?;
+    let f = File::options()
+        .share_mode(0)
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&ini)
+        .map_err(|e| e.to_string())?;
+    marker(&f)?;
+    let (old, bytes) = own_document(&f, &dll).ok_or_else(unverified_binding)?;
+    if old.parent() != Some(&previous) {
+        return Err(unverified_binding());
+    }
+    let mut next = config(plugin)?;
+    next.extend_from_slice(&bytes[config(&old)?.len()..]);
+    if super::win::checked_pid()?.is_some() {
+        return Err(access_error());
+    }
+    if let Err(e) = write_binding(&f, &next) {
+        write_binding(&f,&bytes).map_err(|_|tr!("Не удалось восстановить dinput8.ini. Закройте игру и проверьте настройки подключения.","Could not restore dinput8.ini. Close the game and check game integration.").to_owned())?;
+        return Err(e.to_string());
+    }
+    Ok(true)
+}
+
+// The updater ships a matched EXE/ASI pair. Only one active module is
+// referenced by MKX across all regular copies of the hub.
+pub(crate) fn active_plugin(program: &Path) -> std::path::PathBuf {
+    let data = super::settings::data_dir();
+    if data == super::settings::exe_dir() {
+        return program.join("MKX-Hub.asi");
+    }
+    data.with_file_name("plugin").join("MKX-Hub.asi")
+}
+
+fn source_plugin(plugin: &Path) -> std::path::PathBuf {
+    let program = super::settings::exe_dir();
+    if plugin == active_plugin(&program) {
+        program.join("MKX-Hub.asi")
+    } else {
+        plugin.to_owned()
+    }
+}
+
+fn module_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    mods::plain(path)?;
+    let f = read_loader(path).map_err(|e| e.to_string())?;
+    marker(&f)?;
+    let mut data = Vec::new();
+    (&f).take(16 * 1024 * 1024 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.is_empty() || data.len() > 16 * 1024 * 1024 {
+        return Err(tr!(
+            "Проверьте файл MKX-Hub.asi в папке приложения.",
+            "Check MKX-Hub.asi in the application folder."
+        )
+        .into());
+    }
+    Ok(data)
+}
+
+fn sync_module(source: &Path, active: &Path) -> Result<bool, String> {
+    if source == active {
+        return Ok(false);
+    }
+    let bytes = module_bytes(source)?;
+    let exists = mods::exists(active)?;
+    if exists && module_bytes(active)? == bytes {
+        return Ok(false);
+    }
+    let busy = || {
+        tr!(
+            "Для обновления модуля закройте MKX и перезапустите хаб.",
+            "Close MKX and restart the hub to update the game module."
+        )
+        .to_owned()
+    };
+    let _access = mkx_game::session::claim_game().map_err(|_| busy())?;
+    if super::win::checked_pid()?.is_some() {
+        return Err(busy());
+    }
+    let folder = active.parent().ok_or_else(unverified_binding)?;
+    if !mods::exists(folder)? {
+        std::fs::create_dir(folder).map_err(|e| e.to_string())?;
+    }
+    mods::plain(folder)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+    tmp.write_all(&bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    if super::win::checked_pid()?.is_some() {
+        return Err(busy());
+    }
+    if exists {
+        tmp.persist(active)
+    } else {
+        tmp.persist_noclobber(active)
+    }
+    .map_err(|e| e.error.to_string())?;
+    Ok(true)
+}
+
+/// Remove only the shared working copy of the exact bundled module.
+/// Another version, links, or an active game must be left alone.
+pub(crate) fn remove_shared(program: &Path) -> Result<(), String> {
+    let path = active_plugin(program);
+    let source = program.join("MKX-Hub.asi");
+    if path == source || !mods::exists(&path)? {
+        return Ok(());
+    }
+    let bytes = module_bytes(&source)?;
+    if module_bytes(&path)? != bytes {
+        return Ok(());
+    }
+    let mut f = File::options()
+        .share_mode(0)
+        .access_mode(FILE_GENERIC_READ | DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    marker(&f)?;
+    let mut copy = Vec::new();
+    (&mut f)
+        .take(bytes.len() as u64 + 1)
+        .read_to_end(&mut copy)
+        .map_err(|e| e.to_string())?;
+    if bytes == copy {
+        super::win::remove_on_close(&f)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn refresh_module(retail: &Path, plugin: &Path) -> Result<bool, String> {
+    if previous_copy(retail).is_none() {
+        return Ok(false);
+    }
+    sync_module(&source_plugin(plugin), plugin)?;
+    follow_copy(retail, plugin)
+}
+
 /// Ownership of a binding is separate from readiness. A user must be able to
 /// disconnect an exact binding even after losing the external ASI.
 pub(crate) fn connected(retail: &Path, plugin: &Path) -> bool {
@@ -185,7 +411,8 @@ fn prepare(retail: &Path, plugin: &Path, bound: bool) -> Result<Loader, String> 
         )
         .into());
     }
-    if !mods::exists(plugin)? || !plugin.is_file() {
+    let source = source_plugin(plugin);
+    if !mods::exists(&source)? || !source.is_file() {
         return Err(tr!(
             "Не хватает файла лаунчера. Положите MKX-Hub.asi рядом с MKX-Hub.exe.",
             "Launcher file missing. Place MKX-Hub.asi beside MKX-Hub.exe."
@@ -195,7 +422,7 @@ fn prepare(retail: &Path, plugin: &Path, bound: bool) -> Result<Loader, String> 
     if mods::exists(&retail.join("dinput8.dll"))? {
         checked_loader(retail).map(|file| Loader::Existing { _guard: file })
     } else {
-        bundled(plugin).map(Loader::Install)
+        bundled(&source).map(Loader::Install)
     }
 }
 
@@ -315,6 +542,7 @@ pub(crate) fn change(retail: &Path, plugin: &Path, disconnect: bool) -> Result<(
     // Keep an existing loader locked against replacement until the INI is complete.
     let repair = connected(retail, plugin) && !mods::exists(&dll)?;
     let loader = prepare(retail, plugin, repair)?;
+    sync_module(&source_plugin(plugin), plugin)?;
     // A user may have deleted only the DLL. In that case preserve the exact
     // binding and replace just its ownership suffix through the same handle.
     let mut file = if repair {
@@ -634,6 +862,68 @@ mod tests {
             assert!(!retail.join("dinput8.ini").exists());
             verify_loader(&retail).unwrap();
             fs::remove_file(other).unwrap();
+        }
+    }
+
+    #[test]
+    fn foreign_ini_is_never_an_owned_binding() {
+        let (_root, retail, plugin) = fixture();
+        let ini = retail.join("dinput8.ini");
+        let dll = File::open(&plugin).unwrap();
+        let prefix = config(&plugin).unwrap();
+        fs::write(&ini, &prefix).unwrap();
+        assert_eq!(
+            own_document(&File::open(&ini).unwrap(), &dll).unwrap().0,
+            plugin
+        );
+        for extra in [
+            "\r\n",
+            "; MKX Hub loader 0000000000000000000000000000000000000000\r\n",
+            "LoadExtraPlugins=foreign.asi\r\n",
+        ] {
+            let mut bytes = prefix.clone();
+            bytes.extend(extra.encode_utf16().flat_map(u16::to_le_bytes));
+            fs::write(&ini, &bytes).unwrap();
+            assert!(own_document(&File::open(&ini).unwrap(), &dll).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the local release payload and MKX closed"]
+    fn switching_copies_preserves_exact_loader_ownership() {
+        let (root, retail, plugin) = fixture();
+        let other = root.path().join("unpacked").join("MKX-Hub.asi");
+        fs::create_dir(other.parent().unwrap()).unwrap();
+        fs::write(&other, b"second").unwrap();
+        let active = root.path().join("plugin").join("MKX-Hub.asi");
+        assert!(sync_module(&plugin, &active).unwrap());
+        assert!(!sync_module(&plugin, &active).unwrap());
+        assert!(sync_module(&other, &active).unwrap());
+        assert_eq!(fs::read(&active).unwrap(), b"second");
+        let package = plugin.with_file_name(PACKAGE);
+        fs::copy(std::env::var_os("MKX_TEST_LOADER").unwrap(), &package).unwrap();
+        let ini = retail.join("dinput8.ini");
+        let dll = retail.join("dinput8.dll");
+        for preinstalled in [false, true] {
+            if preinstalled {
+                fs::copy(&package, &dll).unwrap();
+            }
+            change(&retail, &plugin, false).unwrap();
+            let original = fs::read(&ini).unwrap();
+            assert!(follow_copy(&retail, &other).unwrap());
+            assert!(connected(&retail, &other));
+            assert!(!follow_copy(&retail, &other).unwrap());
+            assert!(follow_copy(&retail, &plugin).unwrap());
+            assert_eq!(fs::read(&ini).unwrap(), original);
+            let mut modified = original.clone();
+            modified.extend(b"extra");
+            fs::write(&ini, &modified).unwrap();
+            assert!(!follow_copy(&retail, &other).unwrap());
+            assert_eq!(fs::read(&ini).unwrap(), modified);
+            fs::write(&ini, &original).unwrap();
+            assert!(follow_copy(&retail, &other).unwrap());
+            change(&retail, &other, true).unwrap();
+            assert_eq!(dll.exists(), preinstalled);
         }
     }
 }

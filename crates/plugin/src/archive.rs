@@ -8,7 +8,7 @@ use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 
-/// Plugin settings in `MKX-Hub.cfg` next to the plugin (`key = value` lines),
+/// Plugin settings in `MKX-Hub.cfg` under the shared data root (`key = value` lines),
 /// written by the launcher.
 const CONFIG_FILE: &str = "MKX-Hub.cfg";
 

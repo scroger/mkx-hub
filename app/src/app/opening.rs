@@ -74,7 +74,7 @@ pub(super) fn complete(
         && ui.get_can_record()
         && !ui.get_game_running()
     {
-        let plugin = settings::exe_dir().join("MKX-Hub.asi");
+        let plugin = connection::active_plugin(&settings::exe_dir());
         if let Some(install) = connection::offer(&game.retail, &plugin, ui.get_connected()) {
             ui.set_needs_loader(install);
             ui.set_offer_plugin(true);

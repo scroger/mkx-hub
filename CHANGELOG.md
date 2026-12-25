@@ -2,6 +2,15 @@
 
 **English** · [Русский](CHANGELOG.ru.md)
 
+## [1.0.0-beta.2] — 2026-12-25
+
+### Highlights
+
+- The Windows installer adds MKX Hub to the Start menu.
+- Installed and unpacked copies share settings, match history and replays on the same PC.
+- On first launch the hub offers to copy your previous library. The original files stay in place.
+- With MKX closed, a verified game connection follows the copy of the hub you open.
+
 ## [1.0.0-beta.1] — 2026-12-25
 
 ### Highlights

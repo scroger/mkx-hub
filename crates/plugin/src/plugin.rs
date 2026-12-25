@@ -245,7 +245,16 @@ fn start(module: usize) {
     let dir = module_path(module)
         .and_then(|p| p.parent().map(PathBuf::from))
         .unwrap_or_default();
-    if dir.as_os_str().is_empty() || session::Session::current(&dir).is_none() {
+    let Ok(shared) = mkx_game::storage::data_root(&dir) else {
+        return;
+    };
+    // A beta.1 updater can still be finishing its first supervised launch.
+    let dir = if shared == dir || shared.exists() {
+        shared
+    } else {
+        dir
+    };
+    if session::Session::current(&dir).is_none() {
         return;
     }
     let Some(exe) = module_path(0) else { return };
@@ -268,7 +277,7 @@ fn start(module: usize) {
     }
 }
 
-fn run(plugin_dir: &std::path::Path, exe: &std::path::Path, owner: OwnedHandle) {
+fn run(data_dir: &std::path::Path, exe: &std::path::Path, owner: OwnedHandle) {
     // SAFETY: null asks for the executable module of this process.
     let base = unsafe { GetModuleHandleW(core::ptr::null()) } as usize;
     if base == 0 {
@@ -303,7 +312,7 @@ fn run(plugin_dir: &std::path::Path, exe: &std::path::Path, owner: OwnedHandle) 
             return;
         }
     }
-    if session::Session::current(plugin_dir).is_none() {
+    if session::Session::current(data_dir).is_none() {
         return;
     }
     // Rejected builds and expired sessions release their temporary claim.
@@ -313,11 +322,11 @@ fn run(plugin_dir: &std::path::Path, exe: &std::path::Path, owner: OwnedHandle) 
         return;
     }
     log!("game build: {}", build.name);
-    crate::diagnostics::install(plugin_dir);
+    crate::diagnostics::install(data_dir);
     let save_diagnostics = |issues: StartupIssues| {
         if issues
             .save(
-                plugin_dir,
+                data_dir,
                 mkx_ipc::PROTOCOL_VERSION,
                 id.timestamp,
                 id.size_of_image,
@@ -330,8 +339,7 @@ fn run(plugin_dir: &std::path::Path, exe: &std::path::Path, owner: OwnedHandle) 
     let mut issues = StartupIssues::default();
     BASE.store(base, Ordering::Relaxed);
 
-    if std::fs::read(plugin_dir.join("settings.json"))
-        .is_ok_and(|json| mkx_ipc::smooth_scenes(&json))
+    if std::fs::read(data_dir.join("settings.json")).is_ok_and(|json| mkx_ipc::smooth_scenes(&json))
     {
         // SAFETY: startup of the supported game, after build and session validation.
         match unsafe { hook::smooth_scenes(base) } {
@@ -342,7 +350,7 @@ fn run(plugin_dir: &std::path::Path, exe: &std::path::Path, owner: OwnedHandle) 
             }
         }
     }
-    archive::load_config(plugin_dir);
+    archive::load_config(data_dir);
     log!(
         "archive configured={}",
         !archive::archive_dir().as_os_str().is_empty()
@@ -426,8 +434,8 @@ fn run(plugin_dir: &std::path::Path, exe: &std::path::Path, owner: OwnedHandle) 
         }
     }
     save_diagnostics(issues);
-    crate::ipc::start(base, plugin_dir);
-    serve(base, rx, plugin_dir);
+    crate::ipc::start(base, data_dir);
+    serve(base, rx, data_dir);
 }
 
 // ---- match session (plugin thread) ----

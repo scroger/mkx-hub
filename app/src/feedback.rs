@@ -137,7 +137,7 @@ fn copy_text(text: &str) -> bool {
 }
 
 pub(crate) fn install(ui: &MainWindow) {
-    install_form(ui, settings::exe_dir(), win::reveal_file, win::open_form);
+    install_form(ui, settings::data_dir(), win::reveal_file, win::open_form);
     install_folder(ui);
 }
 
@@ -170,8 +170,8 @@ pub(crate) fn install_form(
             ui.set_report_link(link.as_str().into());
             if (action == FeedbackAction::ShowZip || previous.as_str() != name) && !reveal(&path) {
                 ui.set_report_error(tr!(format,
-                    "Проводник не открылся. ZIP сохранён в папке logs рядом с лаунчером.\n{name}",
-                    "File Explorer did not open. The ZIP is in the logs folder next to the launcher.\n{name}"
+                    "Проводник не открылся. ZIP сохранён в папке logs в данных хаба.\n{name}",
+                    "File Explorer did not open. The ZIP is in the logs folder in the hub data directory.\n{name}"
                 ).into());
                 return;
             }
@@ -204,7 +204,7 @@ fn install_folder(ui: &MainWindow) {
     let weak = ui.as_weak();
     ui.on_report_folder(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if !mkx_log::report_directory(&settings::exe_dir()).is_ok_and(|dir| win::open_folder(&dir))
+        if !mkx_log::report_directory(&settings::data_dir()).is_ok_and(|dir| win::open_folder(&dir))
         {
             ui.invoke_notify(
                 NoticeKind::Warning,

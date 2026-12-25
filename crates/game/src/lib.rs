@@ -22,6 +22,8 @@ pub mod hook;
 
 #[cfg(windows)]
 pub mod session;
+#[cfg(windows)]
+pub mod storage;
 
 #[cfg(windows)]
 pub mod mods;
