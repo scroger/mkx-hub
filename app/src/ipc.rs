@@ -10,7 +10,7 @@ const COMMAND_PIPE: &str = r"\\.\pipe\MKXHub.test.command";
 const EVENT_PIPE: &str = r"\\.\pipe\MKXHub.test.event";
 use mkx_locale::tr;
 use std::io::{BufRead, BufReader, Write};
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY};
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY};
 
 // A missing pipe is normal during startup. Record transitions, not every poll.
 // Never include the contents of a command, response or event.
@@ -27,7 +27,6 @@ thread_local! {
 }
 
 pub(crate) fn connection_hint() -> String {
-    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
     let Link::Failure(stage, code) = ATTEMPT.get() else {
         return String::new();
     };
@@ -66,6 +65,16 @@ pub(crate) fn connection_hint() -> String {
     }
 }
 
+fn link_failure(stage: &str, code: Option<i32>) -> String {
+    match code {
+        Some(n) if n as u32 == ERROR_ACCESS_DENIED => format!(
+            "game link: {stage}, os={n} ERROR_ACCESS_DENIED; check elevation of Steam, MK10 and MKX Hub"
+        ),
+        Some(n) => format!("game link: {stage}, os={n}"),
+        None => format!("game link: {stage}"),
+    }
+}
+
 fn trace(state: Link) {
     ATTEMPT.set(state);
     static LAST: std::sync::Mutex<Link> = std::sync::Mutex::new(Link::Ready);
@@ -74,7 +83,7 @@ fn trace(state: Link) {
     {
         *last = state;
         if let Link::Failure(stage, code) = state {
-            mkx_log::log!("game link: {stage}, os={code:?}");
+            mkx_log::line(&link_failure(stage, code));
         }
     }
 }
@@ -265,3 +274,26 @@ mod profiles;
 pub(crate) use profiles::{
     disconnect_profile, game_account, game_exited, leaderboards, profile, profile_revision,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permission_log_identifies_the_channel_without_guessing_other_causes() {
+        for stage in ["open command pipe", "open event pipe"] {
+            let line = link_failure(stage, Some(ERROR_ACCESS_DENIED as i32));
+            assert!(line.contains(stage));
+            assert!(line.contains("os=5 ERROR_ACCESS_DENIED"));
+            assert!(line.contains("elevation"));
+        }
+        assert_eq!(
+            link_failure("open command pipe", Some(2)),
+            "game link: open command pipe, os=2"
+        );
+        assert_eq!(
+            link_failure("invalid hello", None),
+            "game link: invalid hello"
+        );
+    }
+}

@@ -4,7 +4,7 @@
 
 ## [Unreleased]
 
-## [1.0.0-beta.3] — 2026-12-25
+## [1.0.0-beta.3] — 2026-12-26
 
 ### Highlights
 
@@ -13,7 +13,7 @@
 - Frame Lab data is available in replays opened from the hub or the game’s recent matches. The experimental core adds the mod’s own panel, hitboxes and player selection with F10.
 - The F1 guide shows shortcuts for the connected Frame Lab mod.
 - If MKX has ASI mods but no loader, the hub can temporarily disable the mods and connect for one session.
-- If the game does not respond, Settings shows the connection issue and the Windows error code when available.
+- If Windows denies access to the game, the hub suggests checking launch permissions and logs the error code.
 
 ### Before playing online
 
