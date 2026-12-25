@@ -61,7 +61,7 @@ pub(crate) fn writable(root: &Path) -> bool {
 }
 
 fn idle() -> bool {
-    matches!(win::checked_pid(), Ok(None))
+    matches!(win::checked_pid(), Ok(None)) && crate::mods::ready_for_update(&settings::exe_dir())
 }
 
 pub(crate) fn apply(pipe: File, background: bool, play: bool) -> io::Result<Option<(File, Boot)>> {

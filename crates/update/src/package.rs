@@ -23,12 +23,14 @@ const FILES: [&str; 7] = [
 const MIB: u64 = 1024 * 1024;
 const MAX_BINARIES: u64 = 37 * MIB;
 const MAX_ZIP: u64 = MAX_BINARIES + 2 * MIB;
+const MAX_SETUP: u64 = 50 * MIB;
 const MAX_TEXT: u64 = 512 * 1024;
 const INVALID: io::ErrorKind = io::ErrorKind::InvalidData;
 
 #[derive(Debug)]
 pub struct Prepared {
-    zip: File,
+    payload: File,
+    setup_digest: Option<[u8; 32]>,
     directory: TempDir,
     version: String,
     sums: Vec<u8>,
@@ -43,10 +45,30 @@ impl Prepared {
         &self.version
     }
 
-    /// Compare the installed pair with the signed archive's contents. Keep
+    /// Run only at apply time, never in the background download or cache probe.
+    pub(super) fn stage_installer(&mut self) -> io::Result<()> {
+        let Some(expected) = self.setup_digest else {
+            return Ok(());
+        };
+        self.payload.rewind()?;
+        let path = self.path().join("MKX-Hub.stage.exe");
+        let mut out = File::create_new(&path)?;
+        let (hash, _) = copy_digest(&mut self.payload, &mut out, MAX_SETUP)?;
+        if hash != expected {
+            return Err(INVALID.into());
+        }
+        out.sync_all()?;
+        drop(out);
+        run_installer(&path, expected)?;
+        self.verified_pair(self.path())?;
+        Ok(())
+    }
+
+    /// Compare the installed pair with the signed package. Keep
     /// both files open without write or delete sharing through Windows startup.
     pub(super) fn verified_pair(&self, root: &Path) -> io::Result<[File; 2]> {
-        let open = |index: usize| -> io::Result<File> {
+        let mut budget = MAX_BINARIES;
+        let mut open = |index: usize| -> io::Result<File> {
             let path = root.join(FILES[index]);
             regular(&path)?;
             let mut options = File::options();
@@ -58,8 +80,9 @@ impl Prepared {
                 options.share_mode(FILE_SHARE_READ);
             }
             let mut file = options.open(path)?;
-            let (digest, _) = copy_digest(&mut file, &mut io::sink(), MAX_BINARIES)?;
-            if digest != self.binaries[index] {
+            let (digest, size) = copy_digest(&mut file, &mut io::sink(), budget)?;
+            budget -= size;
+            if size == 0 || digest != self.binaries[index] {
                 return Err(INVALID.into());
             }
             Ok(file)
@@ -68,7 +91,93 @@ impl Prepared {
     }
 }
 
-fn manifest(version: &str, data: &[u8], signature: &[u8], keys: &[&str]) -> Option<String> {
+#[cfg(not(windows))]
+fn run_installer(_: &Path, _: [u8; 32]) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(windows)]
+fn run_installer(path: &Path, expected: [u8; 32]) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    regular(path)?;
+    let mut guard = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)?;
+    if copy_digest(&mut guard, &mut io::sink(), MAX_SETUP)?.0 != expected {
+        return Err(INVALID.into());
+    }
+    let dir = path.parent().ok_or(INVALID)?;
+    // The setup extracts only into this fresh directory beside the hub.
+    let mut entries = std::fs::read_dir(dir)?;
+    if !dir.is_absolute()
+        || entries.next().transpose()?.is_none_or(|e| e.path() != path)
+        || entries.next().is_some()
+    {
+        return Err(INVALID.into());
+    }
+    let mut child = std::process::Command::new(path)
+        .arg("/S")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .spawn()?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other("setup staging failed"))
+            };
+        }
+        if start.elapsed() >= Duration::from_secs(120) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Package {
+    Archive([u8; 32]),
+    Setup {
+        digest: [u8; 32],
+        pair: [[u8; 32]; 2],
+    },
+}
+
+impl Package {
+    fn asset(&self, version: &str) -> String {
+        match self {
+            Self::Archive(_) => format!("MKX-Hub-v{version}.zip"),
+            Self::Setup { .. } => format!("MKX-Hub-v{version}-Setup.exe"),
+        }
+    }
+
+    fn limit(&self) -> u64 {
+        match self {
+            Self::Archive(_) => MAX_ZIP,
+            Self::Setup { .. } => MAX_SETUP,
+        }
+    }
+
+    fn verify(&self, input: &mut impl Read) -> io::Result<()> {
+        let expected = match self {
+            Self::Archive(hash) | Self::Setup { digest: hash, .. } => hash,
+        };
+        let (actual, size) = copy_digest(input, &mut io::sink(), self.limit())?;
+        if size == 0 || actual != *expected {
+            return Err(INVALID.into());
+        }
+        Ok(())
+    }
+}
+
+fn manifest(version: &str, data: &[u8], signature: &[u8], keys: &[&str]) -> Option<Package> {
     if data.len() > 4096 || signature.len() > 4096 {
         return None;
     }
@@ -87,12 +196,17 @@ fn manifest(version: &str, data: &[u8], signature: &[u8], keys: &[&str]) -> Opti
     hashes(version, data)
 }
 
-fn hashes(version: &str, data: &[u8]) -> Option<String> {
-    let data = std::str::from_utf8(data).ok()?;
-    let filename = format!("MKX-Hub-v{version}");
-    let mut hash = None;
-    let mut symbols = false;
-    for line in data.strip_suffix('\n').unwrap_or(data).split('\n') {
+// A signed release must describe exactly one format. Never fall back to
+// a different download after a failed signature, hash or installer check.
+fn hashes(version: &str, data: &[u8]) -> Option<Package> {
+    let text = std::str::from_utf8(data).ok()?;
+    let prefix = format!("MKX-Hub-v{version}");
+    let mut archive = None;
+    let mut symbols = None;
+    let mut setup = None;
+    let mut exe = None;
+    let mut asi = None;
+    for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
         let (hex, name) = line.split_once("  ")?;
         if hex.len() != 64
             || !hex
@@ -101,13 +215,30 @@ fn hashes(version: &str, data: &[u8]) -> Option<String> {
         {
             return None;
         }
-        match name.strip_prefix(&filename)? {
-            ".zip" if hash.is_none() => hash = Some(hex.to_owned()),
-            "-symbols.zip" if !symbols => symbols = true,
+        let mut digest = [0; 32];
+        for (i, byte) in digest.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
+        }
+        let slot = match name.strip_prefix(&prefix) {
+            Some(".zip") => &mut archive,
+            Some("-symbols.zip") => &mut symbols,
+            Some("-Setup.exe") => &mut setup,
+            None if name == FILES[0] => &mut exe,
+            None if name == FILES[1] => &mut asi,
             _ => return None,
+        };
+        if slot.replace(digest).is_some() {
+            return None;
         }
     }
-    hash.filter(|_| symbols)
+    match (archive, symbols, setup, exe, asi) {
+        (Some(hash), Some(_), None, None, None) => Some(Package::Archive(hash)),
+        (None, None, Some(digest), Some(a), Some(b)) => Some(Package::Setup {
+            digest,
+            pair: [a, b],
+        }),
+        _ => None,
+    }
 }
 
 struct Limited<'a> {
@@ -129,7 +260,7 @@ impl Write for Limited<'_> {
 }
 
 /// The transport receives a fixed asset name and byte offset. It must
-/// validate the server's Content-Range before appending to a partial ZIP.
+/// validate the server's Content-Range before appending to a partial package.
 pub fn prepare(
     root: &Path,
     version: &str,
@@ -165,23 +296,23 @@ fn stage(
     let dir = tempfile::Builder::new()
         .prefix(".mkx-update-")
         .tempdir_in(root)?;
-    let mut zip = tempfile::tempfile_in(dir.path())?;
-    let name = format!("MKX-Hub-v{version}.zip");
+    let mut payload = tempfile::tempfile_in(root)?;
+    let name = expected.asset(version);
     for attempt in 0..3 {
-        let offset = zip.stream_position()?;
+        let offset = payload.stream_position()?;
         match fetch(
             &name,
             offset,
             &mut Limited {
-                output: &mut zip,
-                remaining: MAX_ZIP - offset,
+                output: &mut payload,
+                remaining: expected.limit() - offset,
             },
         ) {
             Ok(()) => break,
             Err(e) if attempt == 2 => return Err(e),
             Err(e) if e.kind() == io::ErrorKind::Unsupported && offset != 0 => {
-                zip.set_len(0)?;
-                zip.rewind()?;
+                payload.set_len(0)?;
+                payload.rewind()?;
             }
             Err(e)
                 if matches!(
@@ -193,16 +324,20 @@ fn stage(
             Err(e) => return Err(e),
         }
     }
-    zip.rewind()?;
-    verify_zip(&mut zip, &expected)?;
-    let binaries = unpack(&mut zip, dir.path(), version)?;
+    payload.rewind()?;
+    expected.verify(&mut payload)?;
+    let (binaries, setup_digest) = match expected {
+        Package::Archive(_) => (unpack(&mut payload, dir.path(), version)?, None),
+        Package::Setup { digest, pair } => (pair, Some(digest)),
+    };
     Ok(Prepared {
         directory: dir,
         binaries,
         version: version.into(),
         sums,
         signature,
-        zip,
+        payload,
+        setup_digest,
     })
 }
 
@@ -226,19 +361,6 @@ fn copy_digest(
         output.write_all(&buf[..n])?;
     }
     Ok((digest.finalize().into(), limit + 1 - input.limit()))
-}
-
-fn verify_zip(input: &mut impl Read, expected: &str) -> io::Result<()> {
-    let (digest, _) = copy_digest(input, &mut io::sink(), MAX_ZIP)?;
-    if digest
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()
-        != expected
-    {
-        return Err(INVALID.into());
-    }
-    Ok(())
 }
 
 fn unpack(file: &mut File, dir: &Path, version: &str) -> io::Result<[[u8; 32]; 2]> {
@@ -332,7 +454,7 @@ fn open_cache(root: &Path) -> io::Result<File> {
     let path = root.join(CACHE);
     regular(&path)?;
     let mut file = File::open(path)?;
-    if file.metadata()?.len() > MAX_ZIP + 8204 {
+    if file.metadata()?.len() > MAX_SETUP + 8204 {
         return Err(INVALID.into());
     }
     let mut magic = [0; 8];
@@ -360,8 +482,8 @@ impl Prepared {
             file.write_all(&(data.len() as u16).to_le_bytes())?;
             file.write_all(data)?;
         }
-        self.zip.rewind()?;
-        io::copy(&mut self.zip, &mut file)?;
+        self.payload.rewind()?;
+        io::copy(&mut self.payload, &mut file)?;
         file.as_file().sync_all()?;
         file.persist(path).map_err(|e| e.error)?;
         Ok(())
@@ -445,7 +567,7 @@ fn reusable_with_keys(
         let sums = cache_entry(&mut file)?;
         let signature = cache_entry(&mut file)?;
         let expected = manifest(version, &sums, &signature, keys).ok_or(INVALID)?;
-        verify_zip(&mut file, &expected)
+        expected.verify(&mut file)
     };
     verify().is_ok()
 }
@@ -456,7 +578,7 @@ fn read_pending(root: &Path, version: &str, keys: &[&str]) -> io::Result<Prepare
         root,
         version,
         |name, _, out| {
-            if name.ends_with(".zip") {
+            if name.ends_with(".zip") || name.ends_with("-Setup.exe") {
                 io::copy(&mut file, out)?;
             } else {
                 out.write_all(&cache_entry(&mut file)?)?;

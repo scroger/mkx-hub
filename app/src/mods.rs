@@ -350,6 +350,16 @@ fn vault(app: &Path) -> PathBuf {
     app.join("backups").join("mods")
 }
 
+// Do not replace the executable that owns a migration or recovery journal.
+pub(crate) fn ready_for_update(app: &Path) -> bool {
+    let dir = vault(app);
+    match exists(&dir) {
+        Ok(false) => true,
+        Ok(true) => fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none()),
+        Err(_) => false,
+    }
+}
+
 // Offer a copyable location only for an existing, non-redirected backup folder.
 pub(crate) fn backup_dir(app: &Path) -> Option<PathBuf> {
     let dir = vault(app);

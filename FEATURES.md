@@ -118,7 +118,11 @@ Open **Start → MKX Hub**. To find the files, enter `%LOCALAPPDATA%\MKX Hub` in
 
 On first launch, choose **Copy** to bring over your previous library. The originals stay in place. A separate recordings folder stays in use. For a backup, exit the hub from the system tray and copy the entire `data` folder and any separate replay folder. To uninstall, exit the hub from the system tray and close MKX. Choose **Windows Settings → Apps → Installed apps → MKX Hub → Uninstall** or run `%LOCALAPPDATA%\MKX Hub\app\Uninstall.exe`. Your library stays in place.
 
-Two ZIPs are still included for compatibility with the earlier updater. You do not need to download them manually. For isolated tests, extract the app ZIP to an empty writable folder. Before launching it, create an empty `MKX-Hub.test` file next to the EXE. This copy keeps its data in that folder. The game itself is still shared, so close both the game and the hub before switching copies.
+The two ZIPs in beta.3 allow beta.2 to upgrade automatically. No manual ZIP download is needed. Enable **Settings → Application → Beta releases** and select **Check now**. Starting with beta.4, the hub uses the installer, verifies the signed checksums and checks the files. Installation waits until MKX is closed.
+
+If you skipped beta.3 and your older installation cannot update, close MKX and exit the hub. Uninstall the old app in Windows Settings and install the new version from a verified Setup.exe. Uninstalling keeps the library and settings. Do not remove the data folder manually.
+
+For isolated tests, extract the app ZIP to an empty writable folder. Before launching it, create an empty `MKX-Hub.test` file next to the EXE. This copy keeps its data in that folder. The game itself is still shared, so close both the game and the hub before switching copies.
 
 **Your online match history won’t carry over if you reinstall Windows or move the hub to another PC.** Keep the `.mkxr` files for replays you want to watch on another PC.
 
