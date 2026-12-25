@@ -428,8 +428,10 @@ mod tests {
     #[test]
     fn rollback_restores_a_running_windows_image() {
         use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
         const CHILD: &str = "MKX_TEST_RUNNING_UPDATE";
         if std::env::var_os(CHILD).is_some() {
+            fs::File::create_new(std::env::current_exe().unwrap().with_extension("ready")).unwrap();
             io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
             return;
         }
@@ -449,6 +451,18 @@ mod tests {
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
+        // spawn can return while the Windows loader still holds the EXE.
+        // Exercise rollback of a running image, not deferral during startup.
+        let ready = exe.with_extension("ready");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !ready.exists() {
+            assert!(old.try_wait().unwrap().is_none(), "test child exited early");
+            assert!(
+                Instant::now() < deadline,
+                "test child did not signal readiness"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let result = replace(
             root.path(),
             stage.path(),
@@ -462,9 +476,9 @@ mod tests {
         );
         assert!(old.try_wait().unwrap().is_none());
         assert!(old.wait().unwrap().success());
-        assert_eq!(result.unwrap(), ResultState::RolledBack);
         assert_eq!(fs::read(exe).unwrap(), fs::read(original).unwrap());
         assert_eq!(fs::read(root.path().join(ASI)).unwrap(), b"original");
+        assert_eq!(result.unwrap(), ResultState::RolledBack);
     }
 
     #[cfg(windows)]
