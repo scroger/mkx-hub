@@ -1,0 +1,160 @@
+import { Portrait } from "portrait.slint";
+import { Theme } from "theme.slint";
+import { LineEdit } from "controls.slint";
+import { SelectionMark } from "matches.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct Suggestion {
+    portrait: int,
+    variation: int,
+    names: string,
+    key: string,
+    subtitle: string,
+    info: string,
+}
+
+// Each field owns its keyboard cursor. The shared popup lives above the
+// archive so it neither resizes the filter bar nor clips at its edge.
+export component SearchField inherits LineEdit {
+    preferred-width: Theme.search-width;
+    in property <bool> showing;
+    in property <bool> has-results;
+    in property <int> count;
+    in property <bool> dismiss-on-blur: true;
+    out property <int> cursor-index: -1;
+    callback request(bool);
+    callback results();
+    callback dismiss();
+    callback choose(int);
+
+    edited => {
+        root.cursor-index = -1;
+        root.request(true);
+    }
+    changed has-focus => {
+        if root.dismiss-on-blur {
+            if self.has-focus && !root.showing { root.cursor-index=-1; root.request(false); }
+            else if !self.has-focus && root.showing { root.dismiss(); }
+        }
+    }
+    key-pressed(event) => {
+        if root.showing && !root.dismiss-on-blur && event.text == Key.Tab {
+            root.dismiss();
+            return accept;
+        }
+        if root.showing && root.count>0 && (event.text==Key.PageDown || event.text==Key.PageUp) {
+            root.cursor-index=clamp(root.cursor-index+(event.text==Key.PageDown ? 5 : -5),0,root.count - 1);
+            return accept;
+        }
+        if event.text == Key.Tab && !event.modifiers.shift {
+            root.dismiss();
+            if !root.has-results { return reject; }
+            root.results();
+            return accept;
+        }
+        if event.text == Key.DownArrow && !root.showing {
+            root.cursor-index = -1;
+            root.request(false);
+        }
+        if !root.showing { return reject; }
+        if event.text == Key.Escape {
+            root.dismiss();
+            return accept;
+        }
+        if root.count == 0 { return reject; }
+        if event.text == Key.DownArrow || event.text == Key.UpArrow {
+            root.cursor-index = event.text == Key.DownArrow
+                ? min(root.count - 1, root.cursor-index + 1)
+                : max(0, root.cursor-index - 1);
+            return accept;
+        }
+        if event.text == Key.Return {
+            root.choose(max(0, root.cursor-index));
+            return accept;
+        }
+        return reject;
+    }
+    public function reset-cursor() { root.cursor-index = -1; }
+}
+
+export component SuggestionList inherits Rectangle {
+    in property <[Suggestion]> hints;
+    in property <[image]> art;
+    in property <int> active-hint;
+    in property <length> available-height;
+    callback choose(int);
+    property <int> capacity:max(1,floor((min(root.available-height,Theme.popup-height) - Theme.popup-span)/Theme.hint-height));
+    height:min(root.available-height,min(root.capacity,root.hints.length)*Theme.hint-height + Theme.popup-span);
+    background: Theme.panel;
+    border-color: Theme.accent-muted;
+    border-width: Theme.stroke;
+    border-radius: Theme.panel-radius;
+    clip: true;
+    suggestions := ListView {
+        x: Theme.popup-inset; y: Theme.popup-inset;
+        width: parent.width - Theme.popup-span;
+        height: parent.height - Theme.popup-span;
+        property <int> highlighted: root.active-hint;
+        changed highlighted => {
+            if self.highlighted >= 0 {
+                self.ensure-row-visible(self.highlighted, ScrollBehavior.instant);
+            } else { self.content-y = 0px; }
+        }
+        for hint[index] in root.hints: Rectangle {
+            width: suggestions.visible-width;
+            height: Theme.hint-height;
+            background: index == root.active-hint ? Theme.row-selected : area.has-hover ? Theme.row-hover : Theme.panel;
+            animate background { duration: Theme.highlight-duration; easing: ease-out; }
+            if index == root.active-hint: SelectionMark {}
+            accessible-role: button;
+            accessible-label: hint.names + "  " + hint.subtitle + "  " + hint.info;
+            accessible-action-default => { root.choose(index); }
+            face := Portrait {
+                x: Theme.hint-art-inset;
+                width: Theme.hint-art-size;
+                art: root.art;
+                portrait: hint.portrait;
+                variation: hint.variation;
+                allow-icon-only: true;
+            }
+            names := Text {
+                x: face.has-image ? face.width + 2 * Theme.hint-art-inset : Theme.hint-padding;
+                y: Theme.hint-top;
+                width: parent.width - self.x - Theme.hint-padding;
+                height: parent.height - Theme.hint-top - Theme.subtitle-offset;
+                vertical-alignment: center;
+                text: hint.names;
+                font-weight: Theme.semibold;
+                wrap: no-wrap;
+                overflow: elide;
+                color: Theme.text;
+            }
+            info := Text {
+                x: parent.width - Theme.hint-padding - self.width;
+                y: parent.height - Theme.subtitle-offset;
+                height: Theme.subtitle-height;
+                width: min(self.preferred-width + Theme.text-slack, names.width);
+                horizontal-alignment: right;
+                overflow: elide;
+                text: hint.info;
+                font-size: Theme.caption-size;
+                color: Theme.secondary;
+            }
+            Text {
+                x: names.x;
+                y: info.y;
+                width: hint.info == "" ? names.width : max(0px,names.width - info.width - Theme.small-gap);
+                height: info.height;
+                overflow: elide;
+                text: hint.subtitle;
+                font-size: Theme.caption-size;
+                color: Theme.accent;
+            }
+            if index+1<root.hints.length: Rectangle { y: parent.height - Theme.stroke; height: Theme.stroke; background: Theme.border; }
+            area := TouchArea {
+                clicked => { root.choose(index); }
+
+            }
+        }
+    }
+}

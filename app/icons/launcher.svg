@@ -1,0 +1,25 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#f8fafc"/>
+      <stop offset=".42" stop-color="#90979f"/>
+      <stop offset=".67" stop-color="#f3f6f9"/>
+      <stop offset="1" stop-color="#8b9097"/>
+    </linearGradient>
+    <linearGradient id="steel" x1=".26" y1="0" x2=".74" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".28" stop-color="#bcc1c7"/>
+      <stop offset=".48" stop-color="#f8fafc"/>
+      <stop offset=".74" stop-color="#b3b8be"/>
+      <stop offset="1" stop-color="#f6f7f8"/>
+    </linearGradient>
+    <path id="x" d="M11 13H49L44 19 64 47 84 19 79 13H117L104 21 75 61 106 105 118 115H78L84 108 64 79 44 108 50 115H10L22 105 53 61 24 21Z"/>
+  </defs>
+  <use xlink:href="#x" stroke="#111317" stroke-width="5" stroke-linejoin="round"/>
+  <use xlink:href="#x" stroke="url(#edge)" stroke-width="2" fill="#30343a" stroke-linejoin="round"/>
+  <path fill="url(#steel)" d="M18 15H45L41 19 64 51 87 19 83 15H110L102 20 72 61 104 106 112 113H83L87 108 64 75 41 108 45 113H16L24 106 56 61 26 20Z"/>
+  <path fill="#fff" d="M18 15H45L41 19 26 20ZM83 15H110L102 20 87 19Z"/>
+  <path fill="#717880" d="M16 113L24 106 41 108 45 113ZM83 113L87 108 104 106 112 113Z"/>
+  <path fill="#656b73" d="M26 20L56 61 24 106 60 61ZM102 20L72 61 104 106 68 61Z"/>
+  <path fill="#fff" d="M41 19L64 51 87 19 64 56ZM41 108L64 75 87 108 64 70Z"/>
+</svg>

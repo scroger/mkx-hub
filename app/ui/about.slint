@@ -1,0 +1,383 @@
+import { HubMark, HubStyle } from "hub.slint";
+import { BackgroundBlend } from "background.slint";
+import { Theme } from "../../crates/ui/theme.slint";
+import { Action } from "../../crates/ui/controls.slint";
+import { Locale } from "../../crates/ui/matches.slint";
+
+export enum AboutLayout { moon, panorama, mask, crossroads }
+
+component Fact inherits VerticalLayout {
+    in property <string> caption;
+    in property <string> value;
+    in property <color> value-color: Theme.text;
+    in property <length> value-size;
+    spacing: Theme.label-gap;
+    Text {
+        text: root.caption;
+        color: Theme.about-caption;
+        font-size: Theme.caption-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.value;
+        color: root.value-color;
+        font-size: root.value-size;
+        font-weight: Theme.semibold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component FeedbackButton inherits Action {
+    in property <image> icon;
+    in property <bool> silver;
+    in property <bool> warm;
+    in property <bool> compact;
+    Rectangle {
+        border-width: Theme.stroke;
+        border-radius: Theme.control-radius;
+        border-color: root.hovered ? Theme.accent : root.warm ? Theme.about-warm-edge : Theme.about-button-edge;
+        background: root.pressed ? Theme.background : root.hovered ? Theme.control-hover
+            : root.warm ? @linear-gradient(180deg, Theme.about-warm-top, Theme.about-warm-bottom) : @linear-gradient(180deg, Theme.about-button-top, Theme.about-button-bottom);
+        animate border-color { duration: Theme.highlight-duration; easing: ease-out; }
+        HorizontalLayout {
+            alignment: center;
+            spacing: root.compact ? Theme.tight-gap : Theme.about-icon-gap;
+            Image {
+                width: Theme.about-icon-size;
+                source: root.icon;
+                colorize: root.silver ? Theme.about-silver : root.warm ? Theme.about-copper : Theme.about-gold;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            Text {
+                text: root.text;
+                font-size: root.compact ? Theme.caption-size : Theme.body-size;
+                color: Theme.text;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+component Facts inherits HorizontalLayout {
+    in property <bool> warm;
+    in property <bool> compact;
+    in property <bool> panorama;
+    in property <string> version;
+    in property <string> format;
+    in property <string> license;
+    property <length> size: panorama ? (compact ? Theme.caption-size : Theme.about-value-size) : (compact ? Theme.body-size : Theme.about-detail-size);
+    height: root.compact ? Theme.about-facts-short : Theme.about-facts-height;
+    Fact { width: parent.width / 3.92; value-size: root.size; caption: Locale.text("Версия", "Version"); value: root.version; }
+    Rectangle { width: Theme.stroke; background: root.warm ? Theme.about-warm-rule : Theme.about-fact-rule; }
+    Fact { width: parent.width * 1.34 / 3.92; value-size: root.size; caption: Locale.text("Формат записей", "Recording format"); value: root.format; value-color: root.warm ? Theme.about-copper : Theme.accent; }
+    Rectangle { width: Theme.stroke; background: root.warm ? Theme.about-warm-rule : Theme.about-fact-rule; }
+    Fact { horizontal-stretch: 1; value-size: root.size; caption: Locale.text("Лицензия", "License"); value: root.license; }
+}
+
+component Feedback inherits HorizontalLayout {
+    in property <bool> silver;
+    in property <bool> warm;
+    in property <bool> compact;
+    callback bug();
+    callback idea();
+    spacing: Theme.gap;
+    FeedbackButton {
+        silver: root.silver;
+        warm: root.warm;
+        width: (parent.width - parent.spacing) / 2;
+        compact: root.compact;
+        icon: @image-url("../icons/bug.svg");
+        text: Locale.text("Сообщить об ошибке", "Report a bug");
+        activate => { root.bug(); }
+    }
+    FeedbackButton {
+        silver: root.silver;
+        warm: root.warm;
+        horizontal-stretch: 1;
+        compact: root.compact;
+        icon: @image-url("../icons/idea.svg");
+        text: Locale.text("Предложить улучшение", "Suggest an improvement");
+        activate => { root.idea(); }
+    }
+}
+
+export component AboutPage inherits TouchArea {
+    in property <HubStyle> identity;
+    in property <image> color-sky;
+    in property <bool> compact;
+    in property <bool> centered;
+    in property <AboutLayout> layout;
+    property <bool> panorama: root.layout == AboutLayout.panorama;
+    property <bool> post: root.layout == AboutLayout.crossroads;
+    property <bool> mask: root.layout == AboutLayout.mask;
+    out property <bool> use-dragon: root.mask || root.panorama;
+    property <string> tagline: Locale.text("Запись и просмотр матчей Mortal Kombat X", "Record and watch Mortal Kombat X matches");
+    property <string> disclaimer: Locale.text(
+        "Неофициальный проект. Не связан с" + (root.wrap-notice ? "\n" : " ") + "Warner Bros. и NetherRealm Studios.",
+        "Unofficial project. Not affiliated with" + (root.wrap-notice && root.panorama ? "\n" : " ") + "Warner Bros. or NetherRealm Studios."
+    );
+    in property <image> sky;
+    in property <image> mark;
+    in property <image> watermark;
+    in property <string> version;
+    in property <string> format;
+    in property <string> license;
+    property <length> column-width: root.mask && !root.compact ? clamp(root.width * 0.4, Theme.about-mask-min, Theme.about-mask-max)
+        : min(Theme.about-column-max, root.width * (0.465 - 0.020 * root.space));
+    property <bool> wrap-notice: root.panorama ? root.width < Theme.about-panorama-wrap : !Locale.english && root.column-width < Theme.about-column-wrap;
+    out property <length> mark-width: root.panorama ? (root.compact ? Theme.about-panorama-icon-small : Theme.about-panorama-icon)
+        : root.mask ? (root.compact ? Theme.about-mask-icon-small : Theme.about-mask-icon)
+        : root.compact ? Theme.about-mark-small : root.post ? Theme.about-post-mark : Theme.about-moon-mark;
+    out property <int> pixel-width: round(root.width / 1phx);
+    out property <int> pixel-height: round(root.height / 1phx);
+    callback bug();
+    callback idea();
+
+    if root.sky.width > 0: BackgroundBlend {
+        width: root.width;
+        height: root.height;
+        base: root.sky;
+        target: root.color-sky;
+        scene: true;
+        anchor-x: root.panorama ? 0.483 : root.mask ? 0.745 : root.post ? 0.74 : 0.75;
+        anchor-y: root.panorama ? 0.12 : root.mask ? 0.5 : root.post ? 0.51 : 0.26;
+        reveal: Theme.animations && root.has-hover && !Theme.dialog-active;
+    }
+
+    if !root.panorama && !root.centered && root.watermark.width > 0: Image {
+        width: min(root.column-width * 0.94, root.height * 0.86);
+        height: self.width * root.watermark.height / max(1, root.watermark.width);
+        x: root.column-left + (root.column-width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        source: root.watermark;
+        opacity: Theme.about-watermark-opacity;
+        image-fit: contain;
+        accessible-role: none;
+    }
+
+    if root.panorama: strip := Rectangle {
+        width: root.width * (root.compact ? 0.94 : 0.90);
+        height: divider.y + Theme.stroke + self.gutter + self.action-height;
+        y: root.height - self.height - min(root.height * 0.075, root.width * (root.compact ? 0.03 : 0.038));
+        property <length> gutter: root.compact ? Theme.profile-inset : Theme.section-gap;
+        property <length> right-width: min(Theme.about-panorama-side, self.width * (root.compact ? 0.49 : 0.46));
+        property <length> action-height: root.compact ? Theme.about-notice-wrap-height : Theme.about-action-height;
+
+        identity := Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width - strip.right-width - strip.gutter;
+            height: root.compact ? Theme.about-panorama-brand-short : Theme.about-panorama-brand;
+            Image {
+                x: 0px;
+                width: root.mark-width;
+                height: self.width;
+                source: root.mark;
+                visible: root.mark.width > 0;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            VerticalLayout {
+                x: root.mark.width > 0 ? root.mark-width + (root.compact ? Theme.control-padding : Theme.profile-inset) : 0px;
+                width: parent.width - self.x;
+                height: parent.height;
+                alignment: center;
+                spacing: Theme.tight-gap;
+                HubMark {
+                    identity: root.identity;
+                    width: min(parent.width, self.height * 3.73);
+                    height: root.compact ? Theme.about-panorama-title-small : Theme.about-panorama-title;
+                }
+                Text {
+                    text: root.tagline;
+                    height: Theme.about-tagline-height;
+                    vertical-alignment: center;
+                    color: Theme.about-tagline;
+                }
+            }
+        }
+        Facts {
+            width: strip.right-width;
+            x: parent.width - self.width;
+            y: (identity.height - self.height) / 2;
+            compact: root.compact;
+            panorama: true;
+            version: root.version;
+            format: root.format;
+            license: root.license;
+        }
+        divider := Rectangle {
+            y: identity.height + strip.gutter;
+            height: Theme.stroke;
+            background: Theme.about-panorama-rule;
+        }
+        Text {
+            x: 0px;
+            y: divider.y + divider.height + strip.gutter;
+            width: identity.width;
+            height: strip.action-height;
+            text: root.disclaimer;
+            color: Theme.muted;
+            font-size: Theme.label-size;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        Feedback {
+            width: strip.right-width;
+            height: root.compact ? Theme.about-action-short : Theme.about-action-height;
+            x: parent.width - self.width;
+            y: parent.height - (self.height + strip.action-height) / 2;
+            compact: root.compact;
+            bug => { root.bug(); }
+            idea => { root.idea(); }
+        }
+    }
+    if root.mask: VerticalLayout {
+        x: root.column-left;
+        width: root.column-width;
+        height: root.height;
+        alignment: center;
+        spacing: 0px;
+        Rectangle {
+            height: root.mark-width;
+            Image {
+                x: 0px;
+                width: root.mark-width;
+                height: self.width;
+                source: root.mark;
+                visible: root.mark.width > 0;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            HubMark {
+                identity: root.identity;
+                x: root.mark.width > 0 ? root.mark-width + Theme.about-mask-title-gap : 0px;
+                height: clamp((root.width + 2 * Theme.profile-inset) * 0.0365, Theme.about-mask-title-min, Theme.about-mask-title-max);
+                width: min(parent.width - self.x, self.height * 3.73);
+                y: (parent.height - self.height) / 2;
+            }
+        }
+        Rectangle { height: root.compact ? Theme.about-mask-subtitle-gap-small : Theme.about-mask-subtitle-gap; }
+        Text {
+            text: root.tagline;
+            height: self.font-size * 1.4;
+            font-size: root.compact ? Theme.body-size : Theme.about-detail-size;
+            vertical-alignment: center;
+            color: Theme.about-tagline;
+        }
+        Rectangle { height: root.compact ? Theme.about-mask-gap-small : Theme.about-mask-table-gap; }
+        Rectangle { height: Theme.stroke; background: Theme.about-table-top; }
+        for caption[i] in [Locale.text("Версия", "Version"), Locale.text("Формат записей", "Recording format"), Locale.text("Лицензия", "License")]: Rectangle {
+            height: root.compact ? Theme.about-row-short : Theme.about-row-height;
+            Text {
+                x: 0px;
+                width: parent.width / 2;
+                text: caption;
+                color: Theme.about-caption;
+                horizontal-alignment: left;
+                vertical-alignment: center;
+            }
+            Text {
+                x: parent.width / 2;
+                width: parent.width / 2;
+                text: [root.version, root.format, root.license][i];
+                color: i == 1 ? Theme.accent : Theme.text;
+                font-size: Theme.about-value-size;
+                font-weight: Theme.semibold;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            Rectangle { y: parent.height - self.height; height: Theme.stroke; background: Theme.about-table-rule; }
+        }
+        Rectangle { height: root.compact ? Theme.about-mask-gap-small : Theme.about-mask-action-gap; }
+        Feedback {
+            compact: root.compact;
+            height: root.compact ? Theme.about-action-short : Theme.about-action-height;
+            silver: true;
+            bug => { root.bug(); }
+            idea => { root.idea(); }
+        }
+        Rectangle { height: root.compact ? Theme.outer-gap : Theme.about-notice-gap; }
+        Text {
+            text: root.disclaimer;
+            font-size: Theme.label-size;
+            color: Theme.muted;
+            height: root.wrap-notice ? Theme.about-notice-wrap-height : Theme.about-notice-height;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    // Keep the game emblem behind the information, separate from the
+    // wordmark. The framing follows available space between the two layouts.
+    property <float> space: clamp(min(
+        (root.width + 2 * Theme.profile-inset - Theme.window-min-width) / (Theme.window-width - Theme.window-min-width),
+        (root.height + Theme.window-height - Theme.about-scene-height - Theme.window-min-height) / (Theme.window-height - Theme.window-min-height)
+    ), 0, 1);
+    property <length> column-left: root.mask ? root.width * (root.compact ? 0.04 : 0.07)
+        : root.centered ? (root.width - root.column-width) / 2 : root.width * (0.04 + 0.024 * root.space);
+    if !root.panorama && !root.mask: VerticalLayout {
+        width: root.column-width;
+        x: root.column-left;
+        height: root.height;
+        alignment: center;
+        spacing: 0px;
+        HubMark {
+            identity: root.identity;
+            height: root.identity == HubStyle.moon
+                ? (Theme.about-stacked-small + root.space * (Theme.about-stacked - Theme.about-stacked-small))
+                : (Theme.about-title-max + root.space * (Theme.about-panorama-brand - Theme.about-title-max));
+        }
+        Rectangle { height: root.compact ? Theme.small-gap : Theme.control-padding; }
+        Text {
+            text: root.tagline;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            font-size: root.compact ? Theme.body-size : Theme.about-detail-size;
+            height: self.font-size * 1.4;
+            color: Theme.about-tagline;
+        }
+        if root.post: Rectangle { height: root.compact ? Theme.section-gap : Theme.about-post-facts-gap; }
+        if !root.post: HorizontalLayout {
+            height: root.compact ? Theme.about-divider-short : Theme.about-divider-height;
+            spacing: Theme.about-divider-gap;
+            Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    height: Theme.stroke;
+                    background: @linear-gradient(90deg, transparent, Theme.about-line-halo 32%, Theme.about-line-tip);
+                }
+            }
+            Image { source: @image-url("../../crates/ui/diamond.svg"); width: Theme.about-diamond-size; colorize: Theme.about-diamond; image-fit: contain; accessible-role: none; }
+            Rectangle {
+                horizontal-stretch: 1;
+                Rectangle {
+                    height: Theme.stroke;
+                    background: @linear-gradient(270deg, transparent, Theme.about-line-halo 32%, Theme.about-line-tip);
+                }
+            }
+        }
+        Facts { warm: root.post; compact: root.compact; version: root.version; format: root.format; license: root.license; }
+        Rectangle { height: root.compact ? Theme.section-gap : Theme.about-action-gap; }
+        Feedback {
+            warm: root.post;
+            compact: root.compact;
+            height: root.compact ? Theme.about-action-short : Theme.about-action-height;
+            bug => { root.bug(); }
+            idea => { root.idea(); }
+        }
+        Rectangle { height: root.compact ? Theme.outer-gap : Theme.about-notice-gap; }
+        Text {
+            text: root.disclaimer;
+            font-size: Theme.label-size;
+            color: root.post && root.compact ? Theme.about-caption : Theme.muted;
+            height: root.wrap-notice ? Theme.about-notice-wrap-height : Theme.about-notice-height;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}

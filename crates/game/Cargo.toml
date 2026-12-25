@@ -1,0 +1,49 @@
+[package]
+name = "mkx-game"
+description = "MK10.exe internals: address table, hooks, game-thread calls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+mkx-record = { path = "../record" }
+sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+tempfile = "3"
+zeroize = "1.9"
+imgui = { version = "0.12", optional = true }
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+ab_glyph = { version = "0.2.33", optional = true }
+
+[features]
+replay-hud = ["dep:windows", "dep:ab_glyph"]
+in-game-overlay = ["replay-hud", "dep:imgui"]
+
+[target.'cfg(windows)'.dependencies.windows]
+optional = true
+version = "0.62"
+features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc"]

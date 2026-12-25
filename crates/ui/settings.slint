@@ -1,0 +1,88 @@
+import { Theme } from "theme.slint";
+import { Button, Switch } from "controls.slint";
+
+export component SettingsGroup inherits Rectangle {
+    in property <string> title;
+    height: rows.preferred-height;
+    background: Theme.panel;
+    border-radius: Theme.panel-radius;
+    border-width: Theme.stroke;
+    border-color: Theme.border;
+    rows := VerticalLayout {
+        padding-left: Theme.section-gap;
+        padding-right: Theme.section-gap;
+        padding-bottom: Theme.group-bottom;
+        HorizontalLayout {
+            spacing: Theme.option-gap;
+            height: Theme.group-heading;
+            Text {
+                text: root.title;
+                color: Theme.gold;
+                font-size: Theme.label-size;
+                font-weight: Theme.semibold;
+                letter-spacing: Theme.label-spacing;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+            Rectangle { horizontal-stretch: 1; height: Theme.stroke; background: Theme.border; }
+        }
+        @children
+    }
+}
+
+export component Setting inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> full-width;
+    in property <bool> warning;
+    in property <bool> highlight;
+    in property <bool> toggle;
+    in property <bool> available: true;
+    in property <bool> active;
+    callback change(bool);
+    // Long paths and localized messages grow the row, not the action columns.
+    in property <length> row-height: Theme.setting-height;
+    height: max(root.row-height, detail.preferred-height + Theme.check-height
+        + Theme.hint-gap + Theme.tight-gap);
+    VerticalLayout {
+        x: root.warning ? Theme.icon-size + Theme.gap : 0px;
+        width: parent.width - self.x - (root.full-width ? 0px : Theme.action-span + Theme.section-gap);
+        alignment: center;
+        spacing: Theme.hint-gap;
+        if !root.toggle: Text {
+            text: root.label;
+            color: Theme.text;
+            font-weight: Theme.semibold;
+            vertical-stretch: 0;
+        }
+        if root.toggle: Switch {
+            text: root.label;
+            enabled: root.available;
+            checked: root.active;
+            request(on) => { root.change(on); }
+        }
+        detail := Text {
+            text: root.description;
+            color: root.highlight ? Theme.accent : Theme.secondary;
+            font-size: Theme.caption-size;
+            wrap: word-wrap;
+            height: self.preferred-height;
+            vertical-stretch: 0;
+        }
+    }
+    if root.warning: Image { x: 0px; source: @image-url("warning.svg"); width: Theme.icon-size; height: self.width; colorize: Theme.gold; }
+    HorizontalLayout {
+        x: parent.width - self.width;
+        width: Theme.action-span;
+        height: Theme.setting-control;
+        spacing: Theme.option-gap;
+        @children
+    }
+}
+
+export component SettingButton inherits Button {
+    // Automatic scrolling reveals the button bounds, excluding any outer ring.
+    focus-gap: -Theme.focus-gap;
+    width: Theme.action-width;
+    height: Theme.setting-control;
+}

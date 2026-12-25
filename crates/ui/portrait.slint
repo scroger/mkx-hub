@@ -1,0 +1,51 @@
+import { Theme } from "theme.slint";
+
+export component Portrait inherits Rectangle {
+    in property <[image]> art;
+    in property <int> portrait;
+    in property <int> variation;
+    in property <bool> allow-icon-only;
+    in property <bool> winner;
+    in property <bool> framed: root.has-portrait;
+    in property <bool> highlight;
+    pure function available(slot: int) -> bool {
+        return slot > 0 && slot < root.art.length && root.art[slot].width > 0;
+    }
+    out property <bool> has-portrait: available(portrait);
+    out property <bool> has-variation: available(variation);
+    out property <bool> has-image: has-portrait || (allow-icon-only && has-variation);
+    height: self.width;
+    if root.has-image: Image {
+        width: 100%;
+        height: 100%;
+        source: root.art[root.has-portrait ? root.portrait : root.variation];
+    }
+    if root.framed: Rectangle {
+        border-width:Theme.stroke;border-radius:Theme.panel-radius;
+        border-color:root.has-portrait ? Theme.portrait-edge : Theme.control-outline;
+    }
+    if root.has-portrait && root.has-variation: Rectangle {
+        width: root.width < Theme.portrait-size ? Theme.icon-size : Theme.trait-size;
+        height: self.width;
+        x: parent.width - self.width + Theme.trait-overhang;
+        y: -Theme.trait-overhang;
+        border-radius: self.width / 2;
+        background: Theme.background;
+        opacity: Theme.trait-opacity;
+        Image {
+            width: parent.width - 2 * Theme.stroke;
+            height: self.width;
+            source: root.art[root.variation];
+            colorize: root.highlight ? Theme.gold : transparent;
+        }
+    }
+    if root.winner: Rectangle {
+        width: Theme.icon-size + Theme.crown-padding;
+        height: self.width;
+        x: -self.width / 2;
+        y: -self.height / 2;
+        background: Theme.background;
+        border-radius: self.width / 2;
+        Image { width: Theme.icon-size; height: self.width; source: @image-url("crown.svg"); colorize: Theme.gold; }
+    }
+}

@@ -1,0 +1,596 @@
+import { Button } from "controls.slint";
+import { Portrait } from "portrait.slint";
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+
+export struct PlayerItem {
+    portrait: int,
+    extra: int,
+    trait-name: string,
+    variation: int,
+    nick: string,
+    mine: bool,
+    fighter: string,
+    score: string,
+    won: bool,
+}
+
+export struct MatchItem {
+    badge: string,
+    running: string,
+    number: int,
+    found: bool,
+    favorite: bool,
+    status: string,
+    restorable: bool,
+    date: string,
+    total: int,
+    media: string,
+    day: string,
+    clock: string,
+    missing: string,
+    outcome: int,
+    from-playback: bool,
+    quitality: bool,
+    hint: string,
+    mode: string,
+    p1: PlayerItem,
+    p2: PlayerItem,
+    arena: string,
+    duration: string,
+}
+
+export global Locale {
+    in property <string> today;
+    in property <string> yesterday;
+    pure callback contains-key(string, string) -> bool;
+    pure callback describe(MatchItem, int) -> string;
+    in property <bool> english;
+    public pure function day-label(day: string) -> string {
+        return day == today ? text("Сегодня","Today") : day == yesterday ? text("Вчера","Yesterday") : day;
+    }
+    public pure function text(ru: string, en: string) -> string {
+        return english ? en : ru;
+    }
+}
+
+component Cell inherits Text {
+    vertical-alignment: center;
+    overflow: elide;
+    color: Theme.metadata;
+    horizontal-alignment: left;
+}
+
+export component PlayerCell inherits Rectangle {
+    in property <PlayerItem> player;
+    in property <[image]> art;
+    in property <bool> left-side;
+    in property <bool> group;
+    in property <length> size: Theme.portrait-size;
+    property <length> indent: art.length > 0 ? size + Theme.column-gap : Theme.icon-size + Theme.tight-gap;
+    in property <string> heading;
+    property <length> span: max(0px, self.width - self.indent);
+    property <bool> stacked: !group && span < Theme.fighter-stack-threshold;
+    property <color> ink: player.won ? Theme.gold : Theme.text;
+    if root.heading != "": Cell {
+        x: root.left-side ? 0px : root.indent;
+        width: root.span;
+        height: parent.height;
+        horizontal-alignment: root.left-side ? right : left;
+        text: root.heading;
+    }
+    if root.heading == "": Rectangle {
+        property <length> start: root.left-side ? 0px : root.indent;
+        face := Portrait {
+            x: root.left-side ? parent.width - root.size : 0px;
+            width: root.player.extra > 0 ? root.size * 0.78 : root.size;
+            winner: root.group && root.player.won && self.has-image;
+            highlight: !root.group && root.player.won;
+            art: root.art;
+            portrait: root.player.portrait;
+            variation: root.player.variation;
+        }
+        if root.player.extra > 0: Portrait {
+            x: face.x + root.size * 0.32;
+            y: parent.height/2 - self.height/2 + Theme.stack-offset;
+            width: root.size * 0.68;
+            art: root.art;
+            portrait: root.player.extra;
+        }
+        if root.group && root.player.won && !face.has-image: Image {
+            x: root.left-side ? parent.width - self.width : 0px;
+            width: Theme.icon-size; height: self.width;
+            source: @image-url("crown.svg"); colorize: Theme.gold;
+        }
+        nick := Cell {
+            x: parent.start + (root.player.mine ? Theme.mine-slot : 0px);
+            width: max(0px,root.span - (root.player.mine ? Theme.mine-slot : 0px));
+            y: parent.height/2 - (root.player.fighter == "" ? Theme.nick-height/2 : root.stacked ? Theme.stack-label-offset : Theme.nick-height);
+            height: Theme.nick-height;
+            horizontal-alignment: root.left-side ? right : left;
+            text: root.player.nick;
+            color: root.ink;
+            font-size: Theme.nick-size;
+            font-weight: Theme.semibold;
+            accessible-role: text;
+            accessible-label: (root.player.mine ? Locale.text("Вы, ", "You, ") : "") + self.text + (root.player.won ? Locale.text(", победитель", ", winner") : "");
+        }
+        if root.player.mine: Image {
+            width: Theme.mine-marker; height: Theme.mine-marker;
+            x: nick.x - Theme.mine-offset + (root.left-side ? max(0px,nick.width - nick.preferred-width) : 0px);
+            y: nick.y + nick.height/2 - Theme.mine-rise;
+            source: @image-url("diamond.svg");
+            colorize: root.ink;
+        }
+        line := HorizontalLayout {
+            property <length> start: root.left-side ? 0px : root.indent;
+            x: self.start;
+            y: nick.y + nick.height;
+            height: Theme.fighter-height;
+            width: root.span;
+            spacing: Theme.variation-gap;
+            if root.left-side: Rectangle { horizontal-stretch: 1; }
+            Cell {
+                text: root.player.fighter;
+                width: min(self.preferred-width, root.span * (root.stacked || root.player.trait-name == "" ? 1 : 0.65));
+                font-size: Theme.fighter-size;
+                color: Theme.metadata;
+            }
+            if !root.stacked && root.player.trait-name != "": Cell {
+                text: root.player.trait-name;
+                width: min(self.preferred-width, max(0px,root.span - Theme.variation-gap - min(name-width.preferred-width, root.span * 0.65)));
+                font-size: Theme.fighter-size - Theme.variation-shrink;
+                color: Theme.secondary;
+            }
+            if !root.left-side: Rectangle { horizontal-stretch: 1; }
+        }
+        if root.stacked && root.player.trait-name != "": Cell {
+            x: parent.start; width: root.span;
+            y: line.y + line.height; height: Theme.fighter-height;
+            horizontal-alignment: root.left-side ? right : left;
+            font-size: Theme.fighter-size - Theme.variation-shrink;
+            text: root.player.trait-name; color: Theme.secondary;
+        }
+        name-width := Text { visible: false; text: root.player.fighter; font-size: Theme.fighter-size; }
+    }
+}
+
+export component MatchFooter inherits Rectangle {
+    in property <MatchItem> item;
+    in property <int> outcome;
+    in property <bool> valid;
+    in property <string> counts;
+    height: Theme.control-height;
+    property <bool> show-hint: valid && item.hint != "";
+    property <length> available: max(0px, self.width - count-text.width - Theme.gap);
+    summary := Cell {
+        x:0px;
+        text: root.valid ? Locale.describe(root.item,root.outcome) : "";
+        width: min(self.preferred-width, max(0px,root.available - hint.width - Theme.gap));
+        color: Theme.metadata;
+        font-size: Theme.caption-size;
+    }
+    hint := Cell {
+        x: summary.width + Theme.gap;
+        width: root.show-hint ? min(root.available * 0.48,self.preferred-width) : 0px;
+        text: root.show-hint ? "(" + root.item.hint + ")" : "";
+        color: Theme.secondary; font-size: Theme.label-size;
+    }
+    count-text := Cell {
+        x: root.width - self.width;
+        width:self.preferred-width;
+        text:root.counts; color:Theme.secondary; font-size:Theme.caption-size;
+    }
+}
+
+export component Score inherits Rectangle {
+    in property <MatchItem> item;
+    in property <bool> heading;
+    in property <bool> in-set;
+    if !root.heading && root.item.badge != "": Rectangle {
+        width: min(parent.width, badge.preferred-width + Theme.badge-padding);
+        height: Theme.badge-height; y: parent.height/2 - (root.item.missing == "" ? Theme.badge-rise : Theme.badge-rise-missing);
+        border-width: Theme.stroke; border-radius: Theme.panel-radius; border-color: Theme.panel-outline;
+        background: Theme.selected-control;
+        badge := Cell { text: root.item.badge; color: Theme.accent; horizontal-alignment: center; font-size: !root.item.badge.starts-with("FT") ? Theme.badge-small-size : Theme.label-size; }
+    }
+    Cell {
+        height: Theme.match-score-height; y: parent.height/2 - self.height/2 + (root.item.badge == "" ? 0px : root.item.missing != "" ? Theme.stroke : Theme.badge-score-offset);
+        text: root.heading ? (root.in-set ? Locale.text("Раунды","Rounds") : Locale.text("Счёт", "Score")) : root.item.quitality ? "Quitality" : root.item.p1.score == "" ? "–" : root.item.p1.score + " : " + root.item.p2.score;
+        horizontal-alignment: center;
+        font-size: root.heading || root.item.quitality ? Theme.body-size : Theme.score-size;
+        font-weight: root.heading ? 400 : Theme.semibold;
+        color: root.heading ? Theme.metadata : root.item.quitality ? Theme.text : root.item.p1.score == "" ? Theme.metadata : root.item.badge != "" ? Theme.accent : Theme.text;
+    }
+    if !root.heading && root.item.missing != "": Cell {
+        y: parent.height/2 + Theme.missing-offset; height: Theme.fighter-height;
+        text: root.item.missing; color:Theme.secondary;
+        font-size: Theme.label-size; horizontal-alignment:center;
+    }
+}
+
+// One geometry for headings and data. A long nickname cannot resize another column.
+export component MatchLine inherits Rectangle {
+    in property <[image]> art;
+    in property <MatchItem> item;
+    in property <bool> heading;
+    in property <bool> in-set;
+    // Fluent overlays its scrollbar. Keep the row background edge to edge.
+    out property <length> columns-width: self.width - (in-set ? 0px : Theme.list-scroll-gutter);
+    property <bool> compact: root.columns-width < Theme.compact-list;
+    property <length> arena-span: compact ? (in-set ? Theme.set-arena-small : Theme.arena-small) : in-set ? Theme.compact-arena : Theme.arena-width;
+    property <length> date-span: in-set ? Theme.set-date-width : compact ? Theme.compact-date : Theme.date-width;
+    property <length> column-spacing: compact || in-set ? Theme.tight-gap : Theme.column-gap;
+    out property <length> number-span: in-set ? (compact ? Theme.set-number-small : Theme.set-number) : 0px;
+    property <length> player-width: (root.columns-width - 2 * Theme.row-inset - Theme.result-width - 5 * root.column-spacing - 2*Theme.control-height - root.number-span - root.date-span - root.arena-span - Theme.duration-width) / 2;
+    height: heading ? Theme.header-height : Theme.row-height;
+    if root.in-set: Cell {
+        x: Theme.row-inset + Theme.date-indent;
+        width: root.number-span;
+        text: root.heading ? Locale.text("Матч","Match") : "№" + root.item.number;
+        color: root.item.found ? Theme.search-hit : Theme.metadata;
+        font-weight: root.item.found ? Theme.semibold : Theme.regular;
+    }
+    if root.in-set && root.item.found: Rectangle {
+        x: Theme.row-inset + Theme.date-indent; width: min(Theme.match-hit-width,root.number-span - Theme.tight-gap);
+        height: Theme.hit-thickness; y: parent.height/2 + Theme.hit-offset; background: Theme.search-hit;
+    }
+    VerticalLayout {
+        x: Theme.row-inset + Theme.date-indent + root.number-span;
+        width: root.date-span - Theme.date-indent;
+        alignment: center;
+        Cell {
+            height: Theme.nick-height;
+            text: root.heading ? Locale.text("Дата","Date") : Locale.day-label(root.item.day);
+        }
+        if !root.heading && root.item.clock != "": Cell {
+            height: Theme.fighter-height; text: root.item.clock;
+            font-size: Theme.caption-size; color: Theme.secondary;
+        }
+        if !root.heading && root.item.status != "": Cell {
+            height: Theme.fighter-height; text: root.item.status;
+            font-size: Theme.label-size;
+            color: root.item.badge != "" ? Theme.search-hit : Theme.secondary;
+        }
+    }
+    first := PlayerCell {
+        left-side: true; group: root.item.badge != "";
+        art: root.art;
+        x: Theme.row-inset + root.number-span + root.date-span + root.column-spacing;
+        width: root.player-width;
+        player: root.item.p1;
+        heading: root.heading ? Locale.text("Игрок 1", "Player 1") : "";
+    }
+    score := Score {
+        x: first.x + first.width + root.column-spacing;
+        width: Theme.result-width;
+        item: root.item;
+        heading: root.heading; in-set: root.in-set;
+    }
+    second := PlayerCell {
+        group: root.item.badge != "";
+        art: root.art;
+        x: score.x + score.width + root.column-spacing;
+        width: root.player-width;
+        player: root.item.p2;
+        heading: root.heading ? Locale.text("Игрок 2", "Player 2") : "";
+    }
+    Cell {
+        x: second.x + second.width + root.column-spacing;
+        width: root.arena-span;
+        y: root.heading || root.item.mode == "" || root.item.arena == "" ? (parent.height - self.height)/2 : Theme.stack-inset;
+        height: Theme.nick-height;
+        text: root.heading ? Locale.text("Тип матча / Арена", "Match type / Arena") : root.item.mode == "" ? root.item.arena : root.item.mode;
+    }
+    if !root.heading && root.item.mode != "" && root.item.arena != "": Cell {
+        x: second.x + second.width + root.column-spacing;
+        width: root.arena-span;
+        y: Theme.fighter-top;
+        height: Theme.fighter-height;
+        text: root.item.arena;
+        font-size: Theme.fighter-size;
+        color: Theme.secondary;
+    }
+    Cell {
+        x: root.columns-width - Theme.row-inset - Theme.duration-width - 2*Theme.control-height;
+        width: Theme.duration-width;
+        text: root.heading ? Locale.text("Время", "Time") : root.item.duration;
+        horizontal-alignment: right;
+    }
+}
+
+export component SelectionMark inherits Rectangle {
+    x: 0px;
+    width: Theme.selection-width;
+    height: 100%;
+    Rectangle {
+        y: Theme.selection-inset;
+        height: parent.height - 2 * Theme.selection-inset;
+        border-radius: self.width / 2;
+        background: Theme.accent;
+    }
+}
+
+export component MatchRow inherits MatchLine {
+    in property <bool> busy;
+    in property <bool> ready;
+    in property <string> playing-key;
+    in property <string> pending-key;
+    property <bool> playing: Locale.contains-key(root.item.media,root.playing-key);
+    property <bool> queued: Locale.contains-key(root.item.media,root.pending-key);
+    property <bool> available: root.item.status == "";
+    property <bool> interactive: root.in-set ? Theme.dialog-interactive : !Theme.dialog-active;
+    callback restore();
+    callback play();
+    in property <bool> odd;
+    in property <bool> selected;
+    callback clicked();
+    callback double-clicked();
+    callback favorite();
+    callback remove();
+    in property <bool> focused;
+    property <bool> menu-hover;
+    property <color> hover-color: (root.item.status == "" && root.item.badge == "" ? root.menu-hover : touch.has-hover) ? Theme.row-hover : odd ? Theme.row-alt : transparent;
+    animate hover-color { duration: Theme.highlight-duration; easing: ease-out; }
+    background: selected ? Theme.selected-match : hover-color;
+    if root.item.badge != "": Rectangle {
+        y: Theme.stroke; height: parent.height - Theme.row-trim;
+        border-width: Theme.stroke; border-radius: Theme.panel-radius;
+        border-color: Theme.set-outline;
+    }
+    if root.selected: SelectionMark {}
+    if root.playing: Rectangle {
+        height: Theme.hit-thickness; y: parent.height - Theme.hit-thickness; background: Theme.search-hit;
+    }
+    touch := TouchArea {
+        clicked => {root.clicked();}
+        double-clicked => {if root.in-set {root.double-clicked();}}
+    }
+    if root.item.badge != "": Image {
+        accessible-role: button;
+        accessible-label: Locale.text("Открыть сет","Open set") + " " + root.item.badge + " " + root.item.p1.nick + " " + root.item.p2.nick;
+        accessible-enabled: !Theme.dialog-active;
+        accessible-action-default => { if !Theme.dialog-active {root.clicked();} }
+        x: Theme.row-inset; width: Theme.icon-size; height: self.width;
+        source: @image-url("chevron-right.svg"); colorize: Theme.accent;
+    }
+    if root.item.status == "" && root.item.badge == "": ContextMenuArea {
+        Menu {
+            MenuItem { title: Locale.text("Смотреть", "Watch"); activated => { if root.ready && !root.busy {root.play();} } }
+            MenuItem { title: root.item.favorite ? Locale.text("Убрать из избранного", "Remove from favorites") : Locale.text("Добавить в избранное", "Add to favorites"); activated => { root.favorite(); } }
+            MenuSeparator {}
+            MenuItem { title: Locale.text("Удалить…", "Delete…"); activated => { root.remove(); } }
+        }
+        TouchArea {
+            changed has-hover => { root.menu-hover = self.has-hover; }
+            clicked => { root.clicked(); }
+            double-clicked => { root.double-clicked(); }
+        }
+    }
+    if root.in-set: TouchArea {
+        x: Theme.row-inset + Theme.date-indent;
+        width: root.number-span; height: parent.height;
+        accessible-role:button;
+        accessible-label:Locale.text("Карточка матча №","Match details #") + root.item.number;
+        accessible-enabled:root.interactive;
+        accessible-action-default => {if root.interactive {root.double-clicked();}}
+        mouse-cursor:pointer;
+        clicked => {root.double-clicked();}
+    }
+    bin := TouchArea {
+        visible: root.item.badge == "";
+        enabled: self.visible && !root.busy && (root.available || root.item.restorable);
+        x: root.columns-width - 2*self.width;
+        width: Theme.control-height; height: parent.height;
+        accessible-role: button;
+        accessible-label: root.available ? Locale.text("Удалить запись","Delete recording") : Locale.text("Восстановить запись","Restore recording");
+        accessible-enabled: self.enabled && root.interactive;
+        accessible-action-default => { if self.enabled && root.interactive {self.clicked();} }
+        clicked => { if root.available {root.remove();} else {root.restore();} }
+        Image { width: Theme.row-action-size; height: self.width;
+            source: root.available ? @image-url("trash.svg") : @image-url("reset.svg");
+            colorize: !bin.enabled ? Theme.disabled-text : bin.has-hover ? (root.available ? Theme.loss : Theme.accent) : Theme.secondary; }
+    }
+    launch := TouchArea {
+        visible: root.item.badge == "" || root.playing || root.queued;
+        enabled: root.item.badge == "" && root.ready && root.available && !root.busy && !root.playing;
+        x: root.columns-width - self.width;
+        width: Theme.control-height; height: parent.height;
+        accessible-role: button;
+        accessible-label: root.queued ? Locale.text("В очереди, номер 1","Queued, number 1") : root.playing ? Locale.text("Сейчас воспроизводится","Now playing") : Locale.text("Смотреть","Watch");
+        accessible-enabled: self.enabled && root.interactive;
+        accessible-action-default => { if self.enabled && root.interactive {root.play();} }
+        clicked => { root.play(); }
+        if !root.queued && !root.playing: Image {
+            width: Theme.row-action-size; height: self.width; source: @image-url("play.svg");
+            colorize: !launch.enabled ? Theme.disabled-text : launch.has-hover ? Theme.accent : Theme.metadata;
+        }
+        if root.queued: Cell {text:"№1"; horizontal-alignment:center;color:Theme.search-hit; font-weight:Theme.semibold;}
+    }
+    if root.playing: Image {
+        x: launch.x + (launch.width - self.width)/2 - (root.queued && root.item.badge != "" ? launch.width : 0px);
+        visible: !root.queued || root.item.badge != "";
+        width: Theme.row-action-size; height: self.width;
+        source: @image-url("playing.svg"); colorize: Theme.search-hit;
+    }
+    if root.focused: Rectangle { border-width: Theme.stroke; border-color: Theme.text; }
+    star := TouchArea {
+        visible: root.item.status == "" && root.item.badge == ""; enabled: self.visible;
+        x: 0px;
+        height: parent.height;
+        width: Theme.row-inset + Theme.date-indent;
+        Image {
+            width: Theme.row-action-size;
+            height: self.width;
+            source: root.item.favorite ? @image-url("starred.svg") : @image-url("favorite.svg");
+            colorize: star.has-hover ? Theme.accent : root.item.favorite ? Theme.gold : Theme.secondary;
+        }
+        accessible-role: button;
+        accessible-label: root.item.favorite ? Locale.text("Убрать из избранного", "Remove from favorites") : Locale.text("В избранное", "Add to favorites");
+        accessible-enabled: self.enabled && root.interactive;
+        accessible-action-default => { if self.enabled && root.interactive {root.favorite();} }
+        clicked => { root.favorite(); }
+    }
+}
+
+export component MatchList inherits VerticalLayout {
+    in property <bool> headings:true;
+    in property <bool> show-range;
+    in property <bool> enabled: true;
+    in property <[MatchItem]> rows;
+    in property <[image]> art;
+    in property <int> selected;
+    callback select(int);
+    in property <string> empty-text;
+    in property <string> empty-hint;
+    in property <string> empty-action;
+    in property <bool> can-recover: true;
+    callback recover();
+    in property <bool> filtered;
+    callback empty-library();
+    callback watch(int);
+    callback restore(int);
+    in property <bool> busy;
+    in property <bool> ready;
+    in property <string> playing-key;
+    in property <string> pending-key;
+    vertical-stretch: 1;
+    if root.headings: Rectangle {
+        height: Theme.header-height;
+        background: Theme.table-heading;
+        MatchLine { x: 0px; width: archive.visible-width; art: root.art; heading: true; }
+        if root.show-range: Text {
+            property <int> capacity:max(1,round((root.height - Theme.header-height)/Theme.row-height));
+            property <int> first:clamp(round(abs(archive.content-y)/Theme.row-height),0,max(0,root.rows.length - self.capacity));
+            visible:root.rows.length>self.capacity;
+            x:archive.visible-width - Theme.row-inset - self.width;
+            width:2*Theme.control-height;
+            horizontal-alignment:right;vertical-alignment:center;
+            font-size:Theme.label-size;color:Theme.secondary;
+            text:(self.first+1)+(self.capacity>1 ? "–"+(self.first+self.capacity) : "")+" / "+root.rows.length;
+        }
+    }
+    callback favorite(int);
+    callback remove(int);
+    public function enter() {
+        keys.focus();
+        if root.selected < 0 && root.rows.length > 0 {root.select(0);}
+    }
+    keys := FocusScope {
+        enabled: root.enabled && root.rows.length > 0;
+        vertical-stretch: 1;
+        key-pressed(event) => {
+            if root.rows.length == 0 {return reject;}
+            if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                root.select(clamp(root.selected + (event.text == Key.DownArrow ? 1 : -1), 0, root.rows.length - 1));
+                return accept;
+            }
+            if root.selected < 0 || root.selected >= root.rows.length {return reject;}
+            if root.rows[root.selected].badge != "" {
+                if event.text == Key.Return && !event.repeat {root.watch(root.selected); return accept;}
+                return reject;
+            }
+            if root.rows[root.selected].status != "" {return reject;}
+            if event.text == Key.Return {
+                if !event.repeat {root.watch(root.selected);}
+                return accept;
+            }
+            if event.text == Key.Delete { if !event.repeat {root.remove(root.selected);} return accept; }
+            if event.text == Key.Space {
+                if !event.repeat {root.favorite(root.selected);}
+                return accept;
+            }
+            return reject;
+        }
+        archive := ListView {
+        horizontal-scrollbar-policy: always-off;
+        property <int> active: root.selected;
+        changed active => { if self.active >= 0 {self.ensure-row-visible(self.active, ScrollBehavior.instant);} }
+        for item[i] in root.rows: MatchRow {
+            art: root.art;
+            width: archive.visible-width;
+            item: item;
+            odd: Math.mod(i, 2) == 1;
+            selected: i == root.selected;
+            focused: keys.has-focus && i == root.selected;
+            ready: root.ready; busy:root.busy;
+            playing-key:root.playing-key; pending-key:root.pending-key;
+            play => {keys.focus();root.select(i);root.watch(i);}
+            restore => {keys.focus();root.select(i);root.restore(i);}
+            remove => { keys.focus(); root.select(i); root.remove(i); }
+            favorite => { keys.focus(); root.select(i); root.favorite(i); }
+            clicked => { keys.focus(); root.select(i); if item.badge != "" {root.watch(i);} }
+            double-clicked => { root.select(i); root.watch(i); }
+        }
+        }
+        if root.rows.length == 0 && root.empty-text != "": VerticalLayout {
+            alignment: center;
+            spacing: Theme.gap;
+            Text {
+                text: root.empty-text;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Button {
+                    enabled: root.can-recover;
+                    text: root.empty-action;
+                    init => {
+                        // Only take over from a disappearing list, never from a search field.
+                        if keys.has-focus {
+                            if root.filtered { self.focus(); }
+                            else { root.empty-library(); }
+                        }
+                    }
+                    clicked => { root.recover(); }
+                }
+            }
+            if root.empty-hint != "": Text {
+                text: root.empty-hint;
+                font-size: Theme.caption-size;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                color: Theme.secondary;
+            }
+        }
+    }
+}
+
+export component MatchCard inherits Rectangle {
+    in property <MatchItem> item;
+    in property <[image]> art;
+    in property <string> caption;
+    property <bool> no-result: !item.p1.won && !item.p2.won
+        && item.p1.score == "" && item.p2.score == "";
+    height: Theme.header-height + Theme.card-row-height;
+    background: Theme.background;
+    VerticalLayout {
+        Rectangle {
+            height: Theme.header-height;
+            background: Theme.table-heading;
+            HorizontalLayout {
+                padding-left: Theme.row-inset;
+                padding-right: Theme.row-inset;
+                spacing: Theme.gap;
+                Cell { text: root.caption; horizontal-stretch: 1; color: Theme.text; }
+                if root.no-result: Cell { text: Locale.text("Счёт неизвестен", "Score unknown"); color: Theme.secondary; }
+                Cell { text: root.item.duration; width: Theme.duration-width; horizontal-alignment: right; }
+            }
+        }
+        Rectangle {
+            height: Theme.card-row-height;
+            Score { width: Theme.result-width; item: root.item; }
+            for side[i] in [root.item.p1, root.item.p2]: PlayerCell {
+                width: (parent.width - Theme.result-width)/2 - Theme.row-inset - Theme.column-gap;
+                x: i == 0 ? Theme.row-inset : parent.width - self.width - Theme.row-inset;
+                left-side: i == 0;
+                group: root.item.badge != "";
+                art: root.art;
+                player: side;
+                size: Theme.card-portrait;
+            }
+        }
+    }
+}

@@ -1,0 +1,232 @@
+import { Theme } from "theme.slint";
+import { LineEdit as NativeLineEdit, TextEdit as NativeTextEdit, ComboBox as NativeComboBox } from "std-widgets.slint";
+
+// A single activation path keeps pointer, keyboard and accessibility in sync.
+export component Action inherits FocusScope {
+    in property <string> text;
+    in property <bool> dialog-action;
+    property <bool> interactive: self.enabled && (self.dialog-action ? Theme.dialog-interactive : !Theme.dialog-active);
+    in property <length> focus-gap: Theme.focus-gap;
+    out property <bool> hovered: pointer.has-hover && root.enabled;
+    out property <bool> pressed: pointer.pressed && root.hovered;
+    callback activate();
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.interactive;
+    accessible-action-default => { if root.interactive { root.activate(); } }
+    key-pressed(event) => {
+        if root.interactive && (event.text == Key.Space || event.text == Key.Return) {
+            if !event.repeat { root.activate(); }
+            return accept;
+        }
+        return reject;
+    }
+    @children
+    pointer := TouchArea {
+        enabled: root.interactive;
+        clicked => { root.activate(); }
+    }
+    if root.has-focus && root.enabled: Rectangle {
+        x: -root.focus-gap;
+        y: -root.focus-gap;
+        width: root.width + 2 * root.focus-gap;
+        height: root.height + 2 * root.focus-gap;
+        border-radius: Theme.control-radius + root.focus-gap;
+        border-width: Theme.stroke;
+        border-color: Theme.text;
+    }
+}
+
+export component Button inherits Action {
+    in property <image> icon;
+    in property <bool> primary;
+    in property <bool> destructive;
+    in property <bool> selected;
+    callback clicked();
+    activate => { root.clicked(); }
+    accessible-role: button;
+    min-width: max(Theme.control-height, label.preferred-width + 2 * Theme.control-padding + (root.icon.width > 0 ? Theme.icon-size + Theme.small-gap : 0px));
+    min-height: Theme.control-height;
+
+    Rectangle {
+        border-radius: Theme.control-radius;
+        background: !root.enabled ? Theme.disabled-surface
+            : root.primary ? (root.pressed ? Theme.primary-down : root.hovered ? Theme.primary-hover : Theme.accent)
+            : root.pressed ? Theme.background : root.hovered ? Theme.control-hover
+            : root.selected ? Theme.selected-control : Theme.control;
+        border-width: Theme.stroke;
+        border-color: !root.enabled ? Theme.border : root.primary ? transparent
+            : root.destructive ? Theme.loss : root.hovered || root.selected ? Theme.accent-muted : Theme.control-outline;
+        animate border-color { duration: Theme.highlight-duration; easing: ease-out; }
+        if root.selected: Rectangle { y: parent.height - self.height; height: Theme.menu-underline; background: Theme.gold; }
+        if root.icon.width > 0: Image {
+            source: root.icon;
+            width: Theme.icon-size; height: self.width;
+            colorize: label.color;
+            x: (parent.width - label.preferred-width - self.width - Theme.small-gap) / 2;
+        }
+        label := Text {
+            x: root.icon.width > 0 ? Theme.icon-size + Theme.small-gap : 0px;
+            width: parent.width - self.x;
+            text: root.text;
+            color: !root.enabled ? Theme.disabled-text : root.primary ? Theme.background
+                : root.destructive ? Theme.loss : root.selected ? Theme.accent : Theme.text;
+            font-weight: root.primary ? Theme.semibold : Theme.regular;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+export component MenuItem inherits Action {
+    in property <bool> selected;
+    accessible-role: button;
+    min-width: label.preferred-width + 2 * Theme.control-padding;
+    min-height: Theme.control-height;
+    Rectangle {
+        background: root.pressed ? Theme.control : root.hovered ? Theme.control-hover
+            : root.selected ? Theme.selected-control : transparent;
+        animate background { duration: root.pressed ? 0ms : Theme.highlight-duration; easing: ease-out; }
+        border-radius: Theme.control-radius;
+        label := Text {
+            text: root.text;
+            color: root.selected ? Theme.accent : root.hovered ? Theme.text : Theme.secondary;
+            animate color { duration: Theme.highlight-duration; easing: ease-out; }
+            font-weight: Theme.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        Rectangle {
+            width: root.selected ? parent.width : 0px;
+            x: (parent.width - self.width) / 2;
+            animate width { duration: Theme.highlight-duration; easing: ease-in-out; }
+            height: Theme.menu-underline;
+            y: parent.height - self.height;
+            background: Theme.accent;
+        }
+    }
+}
+
+component Toggle inherits Action {
+    in property <length> indicator-width;
+    in-out property <bool> checked;
+    callback request(bool);
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked <=> root.checked;
+    activate => { root.request(!root.checked); }
+    min-width: caption.preferred-width + indicator-width + Theme.check-gap;
+    min-height: Theme.check-height;
+    @children
+    caption := Text {
+        x: root.indicator-width + Theme.check-gap;
+        width: parent.width - self.x;
+        text: root.text;
+        vertical-alignment: center;
+        color: !root.enabled ? Theme.disabled-text : root.hovered ? Theme.accent : Theme.text;
+        accessible-role: none;
+    }
+}
+
+export component CheckBox inherits Toggle {
+    callback toggled();
+    request(on) => {
+        root.checked = on;
+        root.toggled();
+    }
+    indicator-width: Theme.check-size;
+    Rectangle {
+        width: Theme.check-size;
+        height: self.width;
+        x: 0px;
+        border-width: Theme.stroke;
+        border-radius: Theme.check-radius;
+        border-color: !root.enabled ? Theme.control-outline
+            : root.hovered || root.checked ? Theme.accent : Theme.input-outline;
+        background: !root.enabled ? Theme.disabled-surface
+            : root.checked ? (root.pressed ? Theme.primary-down : root.hovered ? Theme.primary-hover : Theme.accent)
+            : root.hovered ? Theme.control-hover : Theme.background;
+        if root.checked: Image {
+            source: @image-url("check.svg");
+            width: Theme.icon-size;
+            height: self.width;
+            colorize: root.enabled ? Theme.background : Theme.disabled-text;
+            accessible-role: none;
+        }
+    }
+}
+
+export component Switch inherits Toggle {
+    indicator-width: Theme.switch-width;
+    Rectangle {
+        x: 0px;
+        width: root.indicator-width;
+        height: Theme.check-size;
+        border-radius: self.height / 2;
+        border-width: Theme.stroke;
+        border-color: !root.enabled ? Theme.control-outline
+            : root.hovered || root.checked ? Theme.accent : Theme.input-outline;
+        background: !root.enabled ? Theme.disabled-surface : root.checked ? Theme.selected-control
+            : root.hovered ? Theme.control-hover : Theme.control;
+        Rectangle {
+            width: parent.height - 2 * Theme.switch-inset;
+            height: self.width;
+            border-radius: self.width / 2;
+            x: root.checked ? parent.width - self.width - Theme.switch-inset : Theme.switch-inset;
+            animate x { duration: Theme.highlight-duration; easing: ease-in-out; }
+            background: !root.enabled ? Theme.disabled-text : root.pressed ? Theme.primary-down
+                : root.checked || root.hovered ? Theme.accent : Theme.secondary;
+        }
+    }
+}
+
+// Let Slint own the editor, IME, clipboard, clear button and popup navigation.
+component FieldOutline inherits Rectangle {
+    in property <bool> focused;
+    in property <bool> active;
+    border-radius: Theme.control-radius;
+    border-width: focused && active ? Theme.focus-width : Theme.stroke;
+    border-color: !active ? Theme.border : focused ? Theme.accent : Theme.input-outline;
+}
+
+export component LineEdit inherits Rectangle {
+    in-out property <string> text <=> editor.text;
+    in property <string> placeholder-text <=> editor.placeholder-text;
+    out property <bool> has-focus: editor.has-focus;
+    callback edited <=> editor.edited;
+    callback key-pressed <=> editor.key-pressed;
+    forward-focus: editor;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-height: Theme.control-height;
+    min-width: Theme.input-min-width;
+    editor := NativeLineEdit { width: 100%; height: 100%; }
+    FieldOutline { focused: root.has-focus; active: true; }
+}
+
+export component TextEdit inherits Rectangle {
+    in-out property <string> text <=> editor.text;
+    in property <bool> enabled <=> editor.enabled;
+    forward-focus: editor;
+    editor := NativeTextEdit { width: 100%; height: 100%; }
+    FieldOutline { focused: editor.has-focus; active: root.enabled; }
+}
+
+export component ComboBox inherits Rectangle {
+    in property <string> option-label;
+    in property <[string]> model <=> options.model;
+    in-out property <int> current-index <=> options.current-index;
+    in property <bool> enabled <=> options.enabled;
+    callback selected <=> options.selected;
+    forward-focus: options;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    min-height: Theme.control-height;
+    min-width: options.min-width;
+    options := NativeComboBox { accessible-label: root.option-label; width: 100%; height: 100%; }
+    FieldOutline { focused: options.has-focus; active: root.enabled; }
+}

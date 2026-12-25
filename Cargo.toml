@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "app",
+    "crates/archive",
+    "crates/game",
+    "crates/ipc",
+    "crates/locale",
+    "crates/log",
+    "crates/plugin",
+    "crates/record",
+    "crates/ui",
+    "crates/update",
+]
+
+[workspace.package]
+version = "1.0.0-beta.1"
+edition = "2024"
+rust-version = "1.100"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/scroger/mkx-hub"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+debug = "line-tables-only" # PDBs to symbolicate crash reports; not embedded in the exe

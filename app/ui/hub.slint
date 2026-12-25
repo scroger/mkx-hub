@@ -1,0 +1,51 @@
+import { Theme } from "../../crates/ui/theme.slint";
+
+export enum HubStyle { panorama, moon, mask, crossroads, secret }
+
+export component HubMark inherits Image {
+    in property <HubStyle> identity;
+    source: root.identity == HubStyle.secret ? @image-url("../icons/hub-b2.svg")
+        : root.identity == HubStyle.moon ? @image-url("../icons/hub-c.svg")
+        : root.identity == HubStyle.mask ? @image-url("../icons/hub-d.svg")
+        : root.identity == HubStyle.crossroads ? @image-url("../icons/hub-a.svg")
+        : @image-url("../icons/hub.svg");
+    image-fit: contain;
+    accessible-role: text;
+    accessible-label: "MKX Hub";
+}
+
+export component SplashWindow inherits Window {
+    in property <image> dragon;
+    in property <bool> english;
+    title: "MKX Hub";
+    in property <HubStyle> identity;
+    always-on-top: true;
+    no-frame: true;
+    width: Theme.splash-width;
+    height: Theme.splash-height;
+    background: @radial-gradient(circle, Theme.splash-center, Theme.background);
+    default-font-family: Theme.family;
+    property <bool> branded: root.dragon.width > 0;
+    VerticalLayout {
+        alignment: center;
+        spacing: 0px;
+        if root.branded: Image {
+            height: root.identity == HubStyle.moon ? Theme.splash-mark-small : Theme.splash-mark;
+            source: root.dragon;
+            image-fit: contain;
+        }
+        if root.branded: Rectangle { height: Theme.section-gap; }
+        HubMark {
+            identity: root.identity;
+            height: root.identity == HubStyle.moon ? Theme.splash-stacked : Theme.splash-title;
+        }
+        Rectangle { height: Theme.profile-inset; }
+        Text {
+            text: root.english ? "Getting ready…" : "Подготовка…";
+            color: Theme.about-tagline;
+            horizontal-alignment: center;
+            font-size: Theme.body-size;
+            accessible-role: text;
+        }
+    }
+}

@@ -1,0 +1,73 @@
+name: "Bug report / Сообщить об ошибке"
+description: "Something doesn't work / Что-то работает не так"
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! Please search [existing issues](../issues) first.
+        Спасибо! Сначала поищите, нет ли уже такой ошибки в [списке](../issues).
+  - type: textarea
+    id: steps
+    attributes:
+      label: "What did you do? / Что вы делали?"
+      description: "Step by step / По шагам"
+      placeholder: |
+        1. Opened the overlay in the main menu / Открыл оверлей в главном меню
+        2. Selected a match and pressed Watch / Выбрал матч и нажал «Смотреть»
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "What did you expect? / Что ожидали?"
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: "What happened instead? / Что произошло на самом деле?"
+      description: "Error text, screenshots or a short video help a lot / Текст ошибки, скриншот или короткое видео очень помогают"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Launcher version / Версия лаунчера"
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: plugin
+    attributes:
+      label: "Plugin version / Версия плагина"
+      placeholder: "1.0.0"
+  - type: input
+    id: windows
+    attributes:
+      label: "Windows version / Версия Windows"
+      placeholder: "Windows 11 23H2"
+  - type: input
+    id: mods
+    attributes:
+      label: "Other MKX mods installed / Другие установленные моды MKX"
+      placeholder: "MKXHook, ..."
+  - type: textarea
+    id: performance
+    attributes:
+      label: "Performance / Быстродействие"
+      description: |
+        For slowdowns, compare the same scene with the overlay closed and open. Estimates are fine.
+        При замедлении сравните одну сцену с закрытым и открытым оверлеем. Можно описать на глаз.
+      placeholder: |
+        CPU, GPU / Процессор, видеокарта
+        Resolution and display mode / Разрешение и режим экрана
+        Scene / Меню, тренировка или повтор
+        FPS or input delay with overlay closed and open / FPS или задержка ввода без оверлея и с ним
+  - type: textarea
+    id: report
+    attributes:
+      label: "Diagnostic report / Отчёт диагностики"
+      description: |
+        You can attach the ZIP prepared by the launcher or a text report from logs/crash. Review it before sharing publicly.
+        Можно приложить ZIP из лаунчера или текстовый отчёт из logs/crash. Просмотрите его перед публикацией.

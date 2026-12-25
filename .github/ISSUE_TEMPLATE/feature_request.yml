@@ -1,0 +1,43 @@
+name: "Feature request / Предложить улучшение"
+description: "An idea for the launcher / Идея для лаунчера"
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search [existing issues](../issues) first — maybe someone already suggested it (add a 👍 then).
+        Сначала поищите среди [существующих](../issues) — возможно, это уже предлагали (тогда поставьте 👍).
+
+        Note: features that give an advantage during a fight are not accepted (fair play).
+        Функции, дающие преимущество в бою, не принимаются (честная игра).
+  - type: textarea
+    id: problem
+    attributes:
+      label: "What problem would it solve? / Какую задачу это решит?"
+      placeholder: "I want to find all my losses against one player... / Хочу находить все поражения от одного игрока..."
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: "Your idea / Ваша идея"
+      description: "How should it work? Sketches and screenshots are welcome / Как это должно работать? Наброски и скриншоты приветствуются"
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Alternatives / Альтернативы"
+      description: "How do you solve it now? / Как вы решаете это сейчас?"
+  - type: input
+    id: version
+    attributes:
+      label: "Launcher version / Версия лаунчера"
+  - type: input
+    id: plugin
+    attributes:
+      label: "Plugin version / Версия игрового модуля"
+  - type: input
+    id: windows
+    attributes:
+      label: "Windows version / Версия Windows"

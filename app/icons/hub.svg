@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="110" viewBox="0 0 410 110">
+<defs>
+<linearGradient id="steel" x1="0" x2="0.08" y1="0" y2="1">
+<stop stop-color="#fcfcfb"/><stop offset=".27" stop-color="#bec4ca"/><stop offset=".50" stop-color="#f8fafa"/><stop offset=".77" stop-color="#b3b9bf"/><stop offset="1" stop-color="#f0f2f4"/>
+</linearGradient>
+<linearGradient id="gold" x2="0" y2="1"><stop stop-color="#eed28b"/><stop offset=".55" stop-color="#c5a363"/><stop offset="1" stop-color="#e4c57e"/></linearGradient>
+</defs>
+<g transform="translate(0 5)"><path fill="url(#steel)" d="M1 0H19L40 55L61 0H79V100H63V31L45 80H35L17 31V100H1Z M91 0H108V46L137 0H158L125 48L160 100H139L108 51V100H91Z M158 0H180L200 35L220 0H242L211 49L242 100H220L200 65L179 100H158L189 49Z"/></g><rect x="260" y="13" width="148" height="84" rx="3" fill="url(#gold)"/><path transform="translate(275 28) scale(0.71 0.88)" fill="none" stroke="#0c0d0f" stroke-width="9" d="M3 0V60M41 0V60M3 29H41 M64 0V42 Q64 58 83 58 Q102 58 102 42V0 M126 2.5V57.5H148C171 57.5 171 30 149 30H126H147C168 30 167 2.5 147 2.5Z"/>
+</svg>

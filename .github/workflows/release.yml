@@ -1,0 +1,86 @@
+name: Release
+
+# A tag vX.Y.Z builds the release and creates a DRAFT GitHub release.
+# The maintainer then signs SHA256SUMS locally (the signing key is never stored on GitHub),
+# uploads SHA256SUMS.minisig and publishes the draft.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: ver
+        run: echo "version=$(./scripts/check-version.sh "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+      - name: Changelog sections exist
+        run: |
+          ./scripts/changelog-section.sh CHANGELOG.md "${{ steps.ver.outputs.version }}" > /dev/null
+          ./scripts/changelog-section.sh CHANGELOG.ru.md "${{ steps.ver.outputs.version }}" > /dev/null
+      - run: cargo test --workspace
+      - run: cargo build --release --workspace --locked
+      - run: ./scripts/package.sh "${{ steps.ver.outputs.version }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/*.zip
+
+  publish:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Checksums
+        run: cd dist && sha256sum ./*.zip | sed 's# \./# #' > SHA256SUMS && cat SHA256SUMS
+      # Build provenance; GitHub supports it for public repositories (private ones need Enterprise Cloud).
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: dist/*.zip
+      - name: Release notes
+        run: |
+          {
+            ./scripts/changelog-section.sh CHANGELOG.md "$VERSION"
+            echo
+            echo "---"
+            echo
+            ./scripts/changelog-section.sh CHANGELOG.ru.md "$VERSION"
+          } > notes.md
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$VERSION" in *-*) pre="--prerelease" ;; esac
+          gh release create "v$VERSION" --draft $pre --verify-tag \
+            --title "MKX Hub $VERSION" --notes-file notes.md \
+            dist/*.zip dist/SHA256SUMS

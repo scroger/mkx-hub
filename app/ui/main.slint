@@ -1,0 +1,2483 @@
+import { HubStyle } from "hub.slint";
+export { SplashWindow, HubStyle } from "hub.slint";
+export { BackdropStage, BackdropArea } from "background.slint";
+// MKX Hub main window. Theme 1.0: plain dark, in the tones of the game's menus
+// (palette taken from the game's menus; no bundled game assets).
+
+import { Theme } from "../../crates/ui/theme.slint";
+import { AboutPage, AboutLayout } from "about.slint";
+export { AboutLayout } from "about.slint";
+import { ProfileNav, Summary, GameStats, ProfilePage, ProfileData, ProfileHome, AccountButton, ProfileScore, TrendPage, SetsPage, ProfileTrend, RosterPage, FighterTable, DuelPage, DuelData, MatrixPage } from "profile.slint";
+export { AccountChoice, ProfileInsight, FighterLine, FighterTable, ProfileTrend, ProfileMetric, ProfileData, ProfileRecent, ProfileFighter, ProfileScore, ProfileMode } from "profile.slint";
+import { ComboBox, CheckBox, Button, MenuItem, Switch } from "../../crates/ui/controls.slint";
+import { Setting, SettingsGroup, SettingButton } from "../../crates/ui/settings.slint";
+import { ScrollView, ListView, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+import { DateField, Calendar, MonthPage } from "../../crates/ui/calendar.slint";
+export { MonthPage } from "../../crates/ui/calendar.slint";
+import { DismissButton, Notice, NoticeKind } from "../../crates/ui/notice.slint";
+export { NoticeKind } from "../../crates/ui/notice.slint";
+import { SearchField, SuggestionList, Suggestion } from "../../crates/ui/search.slint";
+export { Suggestion } from "../../crates/ui/search.slint";
+import { MatchFooter, MatchList, MatchCard, MatchItem, Locale } from "../../crates/ui/matches.slint";
+export { PlayerItem, MatchItem, Locale } from "../../crates/ui/matches.slint";
+
+import { SetStat, SetWindow } from "sets.slint";
+export { SetStat } from "sets.slint";
+
+// Keep the Play slot stable while a slow installation is being checked.
+// The status is not a disabled button and has no pointer or keyboard action.
+component LaunchControl inherits Rectangle {
+    out property <bool> focused;
+    in property <string> label;
+    in property <bool> waiting;
+    in property <bool> available;
+    callback activate();
+    if !root.waiting: Button {
+        changed has-focus => { root.focused = self.has-focus; }
+        width: root.width;
+        height: root.height;
+        text: root.label;
+        primary: true;
+        enabled: root.available;
+        clicked => { root.activate(); }
+    }
+    if root.waiting: Rectangle {
+        background: Theme.disabled-surface;
+        border-width: Theme.stroke;
+        border-color: Theme.control-outline;
+        border-radius: Theme.control-radius;
+        Text {
+            text: root.label;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+        if Theme.animations: pulse := Rectangle {
+            property <bool> forward;
+            width: parent.width / 3;
+            height: Theme.menu-underline;
+            background: Theme.gold;
+            y: parent.height - self.height;
+            x: forward ? parent.width - self.width : 0px;
+            animate x { duration: Theme.page-time * 2; easing: ease-in-out; }
+            init => { self.forward = true; }
+            Timer {
+                interval: Theme.page-time * 2;
+                running: true;
+                triggered => { pulse.forward = !pulse.forward; }
+            }
+        }
+    }
+}
+
+component FunctionKey inherits ComboBox {
+    in property <int> number;
+    width: Theme.half-action;
+    in property <bool> ctrl;
+    in property <[string]> owners;
+    pure function choice(n: int) -> string {
+        let key = (root.ctrl ? "Ctrl + F" : "F") + n;
+        if n == root.number || n > root.owners.length || root.owners[n - 1] == "" { return key; }
+        return key + " · " + root.owners[n - 1];
+    }
+    model: [choice(1), choice(2), choice(3), choice(4), choice(5), choice(6),
+            choice(7), choice(8), choice(9), choice(10), choice(11), choice(12)];
+    current-index: number - 1;
+    // Selecting an item writes current-index. Keep subsequent swaps and reset visible.
+    changed number => { self.current-index = self.number - 1; }
+}
+
+component Status inherits Text {
+    color: Theme.muted;
+    font-size: Theme.caption-size;
+    vertical-alignment: center;
+}
+
+export enum FeedbackAction { bug, idea, report, show-zip }
+export enum WatchPhase { idle, checking, starting, connecting, loading, fight, online-menu, returning, playback, cancelling }
+enum Alert { none, queued, report, settings, watch, progress, mods, filter, hidden, restore, connection, update }
+export enum NoticeAction { none, release, choose-file, recordings, update, copy-link, old-folder, retry-launch }
+export enum Section { game, profile, archive, settings, about }
+enum DialogKind { none, mods, preview, recording, transfer, report, notes, series }
+
+component DialogButton inherits Button {
+    dialog-action: true;
+}
+
+component ModalLayer inherits Rectangle {
+    in property <bool> leaving;
+    property <bool> shown;
+    property <float> progress: !Theme.animations || (self.shown && !self.leaving) ? 1 : 0;
+    animate progress { duration: Theme.highlight-duration; easing: ease-out; }
+    Timer {
+        running: !root.shown && Theme.animations;
+        interval: Theme.first-frame;
+        triggered => { root.shown = true; }
+    }
+    background: Theme.dialog-scrim.with-alpha(Theme.dialog-dimming * self.progress);
+    TouchArea { scroll-event => { return accept; } }
+    Rectangle {
+        opacity: root.progress;
+        @children
+    }
+    if root.leaving: TouchArea {}
+}
+
+// The popup owns input. Put the same notice surface in whichever tree is on top.
+component FloatingNotice inherits Rectangle {
+    in property <string> message;
+    in property <NoticeKind> kind;
+    in property <bool> actions;
+    in property <bool> in-dialog;
+    callback dismissed();
+    out property <bool> engaged: hover.has-hover || body.engaged;
+    height: body.height + 2 * Theme.tight-gap + (root.actions ? Theme.control-height + Theme.tight-gap : 0px);
+    background: Theme.panel;
+    border-width: Theme.stroke;
+    border-color: root.kind == NoticeKind.warning ? Theme.gold : Theme.panel-outline;
+    border-radius: Theme.panel-radius;
+    hover := TouchArea { scroll-event => { return accept; } }
+    Rectangle {
+        x: Theme.tight-gap;
+        y: Theme.tight-gap;
+        width: parent.width - 2 * Theme.tight-gap;
+        height: parent.height - 2 * Theme.tight-gap;
+        body := Notice {
+            width: parent.width;
+            y: 0px;
+            message: root.message;
+            kind: root.kind;
+            in-dialog: root.in-dialog;
+            dismissed => { root.dismissed(); }
+        }
+    }
+    @children
+}
+
+struct ArchiveFilters {player:string, fighter:string, key:string, from-date:string, until-date:string, outcome:int, perspective:int, favorites:bool, recorded:bool}
+
+export component MainWindow inherits Window {
+    title: "MKX Hub";
+    preferred-width: Theme.window-width;
+    preferred-height: Theme.window-height;
+    min-width: Theme.window-min-width;
+    min-height: Theme.window-min-height;
+    background: Theme.background;
+    default-font-family: Theme.family;
+    default-font-size: Theme.body-size;
+
+    // --- state from Rust ---
+    in property <string> game-status: Locale.text("Ищу игру…", "Looking for the game…");
+    in property <string> asset-dir: "";
+    in property <bool> preparing;
+    property <bool> slow-start;
+    changed preparing => { if !root.preparing { root.slow-start = false; } }
+    Timer {
+        running: root.preparing && !root.slow-start;
+        interval: Theme.page-time;
+        triggered => { root.slow-start = root.preparing; }
+    }
+    in property <bool> game-found: false;
+    in property <bool> game-running: false;
+    in property <bool> game-starting;
+    out property <bool> can-play-game: root.game-found && !root.game-running && !root.game-starting && root.can-open && !root.switching;
+    in property <string> archive-status: "";
+    in property <ProfileScore> archive-score;
+    in-out property <bool> history-summary;
+    callback sync-history-score();
+    in property <NoticeAction> notice-action;
+    in property <string> notice-link;
+    in property <string> report-link;
+    in property <string> report-zip;
+    property <bool> updated: root.notice-action == NoticeAction.release;
+
+    public function warning(text: string, action: NoticeAction, link: string) {
+        root.enqueue(NoticeKind.warning, text, action, link);
+    }
+    in property <NoticeKind> notice-kind;
+    in property <bool> window-active: true;
+    in property <string> toast-text;
+    in property <int> toast-id;
+    callback enqueue(NoticeKind, string, NoticeAction, string);
+    callback dismiss-notice(int);
+    callback clear-playback-cancellation();
+    callback clear-launch-error();
+    public function notify(kind: NoticeKind, text: string) {
+        root.enqueue(kind, text, NoticeAction.none, "");
+    }
+    callback copy-text(string) -> bool;
+    property <bool> copy-failed;
+    property <string> copy-error: Locale.text("Не удалось скопировать ссылку. Попробуйте ещё раз.", "Could not copy the link. Try again.");
+    property <string> copy-success: Locale.text("Ссылка скопирована. Вставьте её в браузер.", "Link copied. Paste it into your browser.");
+    property <string> report-copy-status;
+    changed report-error => { root.report-copy-status = ""; }
+    changed report-link => { root.report-copy-status = ""; }
+    // A contextual alert expires with its source. Closing it never alters that source.
+    property <bool> settings-hidden;
+    property <bool> mods-hidden;
+    property <bool> filter-hidden;
+    property <bool> import-hidden;
+    property <bool> connection-hidden;
+    property <bool> update-hidden;
+    changed settings-warning => { root.settings-hidden = false; }
+    changed mods-suspended => { root.mods-hidden = false; }
+    changed mods-restored => { root.mods-hidden = false; }
+    changed filter-error => { root.filter-hidden = false; }
+    changed hidden-import => { root.import-hidden = false; }
+    changed restoring => { root.import-hidden = false; }
+    changed release-version => { root.update-hidden = false; }
+    changed package-status => { root.update-hidden = false; }
+    in property <bool> show-sets;
+    in-out property <bool> set-open;
+    in-out property <int> set-layer;
+    in property <int> set-start;
+    in property <int> set-at;
+    in property <int> set-len;
+    in property <bool> set-all;
+    in property <MatchItem> set-head;
+    in property <[MatchItem]> set-items;
+    in property <[SetStat]> left-stats;
+    in property <[SetStat]> right-stats;
+    callback group-sets(bool);
+    callback open-set(int);
+    callback set-toggle();
+    callback set-move(int);
+    callback set-number(int);
+    property <bool> is-set: root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].badge != "";
+    property <bool> has-recording: !root.is-set && root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].status == "";
+    property <bool> can-restore: root.selected >= 0 && root.selected < root.rows.length && root.rows[root.selected].restorable;
+    property <bool> unavailable-selection: root.section == Section.archive && root.has-recording && !root.ready-to-watch && !root.mods-restored;
+    changed unavailable-selection => { root.connection-hidden = false; }
+    property <bool> watch-hidden;
+    property <bool> progress-hidden;
+    changed watching => { root.watch-hidden = false; }
+    changed opening => { root.progress-hidden = false; }
+    changed saving => { root.progress-hidden = false; }
+    changed importing => { root.progress-hidden = false; }
+    property <Alert> alert: root.watching && !root.watch-hidden ? Alert.watch
+        : root.show-report ? Alert.report
+        : root.settings-warning != "" && !root.settings-hidden ? Alert.settings
+        : root.toast-text != "" && root.notice-kind == NoticeKind.warning ? Alert.queued
+        : !root.progress-hidden && (root.opening || root.saving || root.importing) ? Alert.progress
+        : !root.mods-hidden && (root.mods-restored || root.mods-suspended) ? Alert.mods
+        : root.section == Section.archive && root.filter-error != "" && !root.filter-hidden ? Alert.filter
+        : root.section == Section.archive && root.hidden-import && !root.import-hidden ? Alert.hidden
+        : root.section == Section.archive && root.restoring && !root.import-hidden ? Alert.restore
+        : root.toast-text != "" ? Alert.queued
+        : root.unavailable-selection && !root.connection-hidden ? Alert.connection
+        : root.section == Section.game && root.release-ready && !root.game-running && !root.update-hidden ? Alert.update
+        : Alert.none;
+    property <bool> has-action: root.alert == Alert.queued ? root.notice-action != NoticeAction.none
+        : root.alert == Alert.mods ? root.mods-restored
+        : root.alert != Alert.settings && root.alert != Alert.filter && root.alert != Alert.progress;
+    property <NoticeKind> alert-kind: root.alert == Alert.queued ? root.notice-kind
+        : root.alert == Alert.watch || root.alert == Alert.progress || root.alert == Alert.update || root.alert == Alert.restore ? NoticeKind.info : NoticeKind.warning;
+    property <string> cancel-watch-label: root.watch-phase == WatchPhase.playback
+        ? Locale.text("Отменить следующий просмотр", "Cancel next replay")
+        : Locale.text("Отменить запуск повтора", "Cancel replay launch");
+    property <string> watch-message: root.watch-phase == WatchPhase.checking ? Locale.text("Проверяю запись и ресурсы игры…", "Checking replay and game assets…")
+                    : root.watch-phase == WatchPhase.starting ? Locale.text("Запускаю игру…", "Starting the game…")
+                    : root.watch-phase == WatchPhase.connecting ? Locale.text("Устанавливаю связь с игрой…", "Connecting to the game…")
+                    : root.watch-phase == WatchPhase.online-menu ? Locale.text("Для просмотра вернитесь в главное меню игры.", "Return to the main menu to start the replay.")
+                    : root.watch-phase == WatchPhase.returning ? Locale.text("Выходим из сетевого режима перед просмотром…", "Leaving online mode to start the replay…")
+                    : root.watch-phase == WatchPhase.fight ? Locale.text("Просмотр начнётся после выхода из боя.", "Playback will begin when you leave the fight.")
+                    : root.watch-phase == WatchPhase.playback ? Locale.text("Следующая запись откроется, когда вы выйдете из текущего повтора.", "The next replay will start when you exit the current replay.")
+                    : root.watch-phase == WatchPhase.cancelling ? Locale.text("Отменяем запуск повтора…", "Cancelling replay launch…")
+                    : Locale.text("Просмотр начнётся, когда игра загрузится.", "Playback will begin when the game finishes loading.");
+    property <string> alert-text: root.alert == Alert.settings ? root.settings-warning
+        : root.alert == Alert.report ? root.report-title
+        : root.alert == Alert.watch ? root.watch-message
+        : root.alert == Alert.progress ? (root.importing ? root.recent-hint : root.opening ? Locale.text("Проверяем запись…", "Checking replay…") : Locale.text("Сохраняем запись…", "Saving recording…"))
+        : root.alert == Alert.filter ? root.filter-error
+        : root.alert == Alert.hidden ? Locale.text("Фильтры скрывают добавленную запись.", "The added recording is hidden by your filters.")
+        : root.alert == Alert.restore ? Locale.text("Фильтры временно сняты.", "Filters temporarily cleared.")
+        : root.alert == Alert.connection ? root.unavailable
+        : root.alert == Alert.mods ? (root.mods-restored
+            ? Locale.text("Моды восстановлены. Для подключения к игре отключите их снова.", "Mods restored. Disable them again to reconnect to the game.")
+            : root.mods-return)
+        : root.alert == Alert.update ? (root.package-status == 1 ? Locale.text("Готова к установке версия ", "Ready to install version ") : Locale.text("Доступна версия ", "Version available ")) + root.release-version
+        : root.copy-failed ? root.copy-error : root.toast-text;
+    property <length> floating-width: root.section == Section.game ? min(Theme.notice-width, (root.width - Theme.action-width) / 2 - Theme.outer-gap - Theme.gap) : Theme.notice-width;
+    property <int> ticks;
+    property <bool> later;
+    property <bool> ask-updates: root.session-owner && !root.updates-confirmed && !root.later;
+    in-out property <bool> offer-plugin;
+    in property <bool> needs-loader;
+    property <bool> ask-plugin: root.offer-plugin && !root.ask-updates && (!root.connected || root.needs-loader)
+        && root.can-record && root.session-owner && !root.game-running && !root.game-starting
+        && !root.plugin-active && (root.binding-error == "" || (root.connected && root.needs-loader));
+    property <bool> decision: root.section == Section.game && !root.has-toast && !root.watching && (root.ask-updates || root.ask-plugin || root.offer-association);
+    property <string> question-title: root.ask-updates ? Locale.text("Как обновлять лаунчер?", "How should the launcher update?")
+        : root.ask-plugin ? Locale.text("Подключить лаунчер к игре?", "Connect the launcher to the game?")
+        : Locale.text("Открывать записи матчей в лаунчере?", "Open match recordings in MKX Hub?");
+    property <int> question: !root.decision ? 0 : root.ask-updates ? 1 : root.ask-plugin ? 2 : 3;
+    property <bool> deferring;
+    changed question => { root.notice-shown = false; root.deferring = false; }
+    function defer-question() {
+        if root.animations { root.deferring = true; }
+        else { root.finish-question(); }
+    }
+    function finish-question() {
+        root.deferring = false;
+        if root.ask-updates { root.later = true; }
+        else if root.ask-plugin { root.offer-plugin = false; }
+        else { root.offer-association = false; }
+    }
+    Timer {
+        running: root.deferring;
+        interval: Theme.highlight-duration;
+        triggered => { root.finish-question(); }
+    }
+    // Preserve the slide and timeout across popup open/close.
+    property <bool> notice-shown;
+    property <float> notice-progress: !root.animations || (root.notice-shown && !root.closing && !root.deferring) ? 1 : 0;
+    animate notice-progress { duration: root.notice-shown ? Theme.highlight-duration : 0ms; easing: ease-out; }
+    pure function notice-rise(h: length) -> length {
+        return root.notice-progress * (h + Theme.outer-gap);
+    }
+    Timer {
+        running: !root.notice-shown && (root.has-toast || root.decision);
+        interval: Theme.first-frame;
+        triggered => { root.notice-shown = true; }
+    }
+    property <bool> auto-dismiss: root.window-active && root.alert == Alert.queued && !root.closing && root.notice-kind != NoticeKind.warning;
+    function advance-notice() {
+        root.ticks += 1;
+        if root.ticks * Theme.notice-tick >= (root.updated ? Theme.update-notice-timeout : Theme.notice-timeout) { root.hide-toast(); }
+    }
+    property <bool> closing;
+    property <int> closing-id;
+    property <Alert> closing-alert;
+    property <bool> has-toast: root.alert != Alert.none;
+    function hide-toast() {
+        if root.closing { return; }
+        root.closing-id = root.toast-id;
+        root.closing-alert = root.alert;
+        if root.animations { root.closing = true; }
+        else { root.finish-toast(); }
+    }
+    function finish-toast() {
+        if root.closing-alert == root.alert {
+            if root.alert == Alert.report { root.dismiss-report(); }
+            else if root.alert == Alert.queued { root.dismiss-notice(root.closing-id); }
+            else if root.alert == Alert.watch { root.watch-hidden = true; }
+            else if root.alert == Alert.progress { root.progress-hidden = true; }
+            else if root.alert == Alert.settings { root.settings-hidden = true; }
+            else if root.alert == Alert.mods { root.mods-hidden = true; }
+            else if root.alert == Alert.connection { root.connection-hidden = true; }
+            else if root.alert == Alert.update { root.update-hidden = true; }
+            else if root.alert == Alert.filter { root.filter-hidden = true; }
+            else if root.alert == Alert.hidden || root.alert == Alert.restore { root.import-hidden = true; }
+        }
+        root.closing = false;
+    }
+    changed toast-id => {
+        if root.alert == Alert.queued { root.notice-shown = false; }
+        root.copy-failed = false; root.ticks = 0;
+        if root.closing-alert == Alert.queued { root.closing = false; }
+    }
+    changed alert => { root.closing = false; root.notice-shown = false; }
+    Timer {
+        running: root.closing;
+        interval: Theme.highlight-duration;
+        triggered => { root.finish-toast(); }
+    }
+    in property <string> settings-warning;
+    in property <string> archive-dir: "";
+    in property <bool> living-color;
+    in property <image> about-color;
+    in property <bool> about-color-ready;
+    in property <image> about-sky;
+    property <bool> about-pending;
+    property <bool> about-ready: !root.game-found || root.about-failed || root.about-sky.width > 0;
+    changed about-ready => {
+        if root.about-ready && root.about-pending {
+            root.about-pending = false;
+            if !Theme.dialog-active { root.navigate(Section.about); }
+        }
+    }
+    // A single reference frame per DPI. Resizing changes only the crop.
+    out property <int> sky-width: round((Theme.window-width - 2 * Theme.profile-inset) / 1phx);
+    out property <int> sky-height: round(Theme.about-scene-height / 1phx);
+    Timer {
+        interval: root.about-pending ? Theme.first-frame : root.about-sky.width > 0 ? Theme.highlight-time : Theme.page-time;
+        running: root.game-found && !root.about-loading && !root.about-failed
+            && root.sky-width > 0 && root.sky-height > 0
+            && (root.section == Section.about || root.about-pending || (root.window-active && root.about-sky.width == 0 && root.home-ready))
+            && (root.sky-width != root.about-width || root.sky-height != root.about-height
+                || (root.living-color && root.animations && !root.about-color-ready));
+        triggered => { root.load-about(root.sky-width, root.sky-height); }
+    }
+    in property <AboutLayout> about-layout;
+    in property <HubStyle> about-identity;
+    pure callback preferred-layout() -> AboutLayout;
+    in property <bool> about-loading;
+    in property <bool> about-failed;
+    in property <int> about-width;
+    in property <int> about-height;
+    callback load-about(int, int);
+    in property <bool> keyboard-nav;
+    in property <image> dark-backdrop;
+    in property <image> backdrop;
+    in property <image> profile-scenery;
+    in-out property <bool> requested-portraits;
+    in-out property <bool> requested-scenery;
+    callback load-art(bool, bool);
+    property <bool> need-portraits: !root.requested-portraits && (root.profile-data.position > 0
+        || root.section == Section.archive || root.section == Section.profile
+        || root.set-open || root.preview-title != "" || root.edit-file != "");
+    property <bool> need-scenery: !root.requested-scenery && root.section == Section.profile && root.profile-data.position > 0;
+    Timer {
+        interval: Theme.first-frame;
+        running: root.game-found && (root.need-portraits || root.need-scenery);
+        triggered => {
+            root.load-art(root.need-portraits, root.need-scenery);
+            if root.need-portraits { root.requested-portraits = true; }
+            if root.need-scenery { root.requested-scenery = true; }
+        }
+    }
+    in property <bool> marks-ready;
+    in property <bool> portraits-ready;
+    in property <bool> backdrop-ready;
+    out property <bool> home-ready: !root.profile-data.loading && root.marks-ready
+        && (root.profile-data.position == 0 || root.portraits-ready)
+        && root.desired-portrait == root.backdrop-portrait && root.backdrop-ready;
+    in-out property <int> backdrop-portrait:-1;
+    property <int> desired-portrait:profile-data.position>0 ? profile-data.avatar : 0;
+    callback load-backdrop(int);
+    Timer {
+        interval:Theme.first-frame;
+        running:root.section==Section.game && root.game-found && (!root.profile-data.loading || root.profile-data.position > 0) && root.desired-portrait!=root.backdrop-portrait;
+        triggered=>{root.backdrop-portrait=root.desired-portrait;root.load-backdrop(root.desired-portrait);}
+    }
+    in property <int> art-generation;
+    pure callback scale-mark(image, int) -> image;
+    in property <image> dragon;
+    in property <image> wordmark;
+    in property <image> emblem;
+    // A compact window must fit the title between the notification and its mirror.
+    // Keep this independent of which prompt is visible.
+    property <length> game-mark-width: root.height < Theme.settings-compact-threshold
+        ? max(Theme.action-width, root.width - 2 * (root.floating-width + Theme.outer-gap + Theme.gap))
+        : Theme.about-width;
+    property <bool> branded: root.wordmark.width > 0 && root.dragon.width > 0;
+    in property <[image]> art: [];
+    in property <[MatchItem]> rows: [];
+    in property <string> playing-key;
+    in property <string> pending-key;
+
+    in-out property <int> selected: -1;
+    in-out property <string> from-date;
+    in-out property <string> until-date;
+    in-out property <int> outcome;
+    in-out property <int> perspective;
+    in property <string> filter-error;
+    property <bool> extra-filters;
+    property <bool> has-extra: root.from-date != "" || root.until-date != "" || root.outcome != 0;
+    property <[string]> result-choices: [Locale.text("Все результаты", "All results"), Locale.text("Победа", "Win"), Locale.text("Поражение", "Loss"), Locale.text("Ничья", "Draw"), Locale.text("Матч прерван", "Interrupted"), Locale.text("Итог неизвестен", "Unknown result")];
+    property <[string]> perspective-choices: [Locale.text("Мой профиль", "My profile"), Locale.text("Игрок 1", "Player 1"), Locale.text("Игрок 2", "Player 2"), Locale.text("Игрок из поиска", "Player from search")];
+    property <bool> relative-result: root.outcome == 1 || root.outcome == 2;
+    property <string> result-label: (root.relative-result ? root.perspective-choices[root.perspective] + " · " : "") + root.result-choices[root.outcome];
+    in-out property <string> player-filter: "";
+    in property <[Suggestion]> hints;
+    in-out property <bool> suggesting;
+    in-out property <bool> fighter-hints;
+    in-out property <string> fighter-key;
+    function show-hints(fighter: bool, edited:bool) {
+        root.fighter-hints = fighter;
+        root.suggesting = true;
+        if edited { root.filters-changed(); } else { root.open-hints(); }
+    }
+    function choose-hint(index: int) {
+        if index < 0 || index >= root.hints.length {return;}
+        root.suggesting = false;
+        if root.fighter-hints {
+            root.fighter-key = root.hints[index].key;
+            root.fighter-filter = root.hints[index].names;
+        } else {
+            root.player-filter = root.hints[index].key;
+        }
+        root.filters-changed();
+    }
+    in-out property <string> fighter-filter: "";
+
+    in-out property <bool> record-all;
+    in-out property <bool> record-online;
+    property <bool> maintenance;
+    property <int> settings-tab;
+    property <bool> recording: root.record-all || root.record-online;
+
+    in property <bool> plugin-active;
+    in property <string> plugin-error;
+    in property <bool> connected;
+    in property <string> binding-error;
+    in property <bool> session-owner;
+    in property <int> language;
+    callback choose-language(int);
+    in property <[string]> key-owners;
+    property <string> mods-return: Locale.text("Моды вернутся после закрытия игры. Если игру не запускали, выйдите из лаунчера через «Выход» в трее, чтобы вернуть моды.", "Mods return when the game closes. If you haven’t started the game, choose Exit in the launcher’s tray menu to restore them.");
+    in property <[string]> hud-owners;
+    in property <int> slower;
+    in property <int> normal;
+    in property <int> faster;
+    in property <int> pause-key;
+    in property <int> step-key;
+    in property <int> live-key;
+    in property <int> final-key;
+    in property <int> table-key;
+    in property <int> backdrop-key;
+    in property <bool> hud-keys-custom;
+    in property <bool> overlay-available;
+    in property <bool> overlay-enabled;
+    in property <int> overlay-digit: 1;
+    in property <int> help-key;
+    in property <bool> smooth;
+    in property <bool> local-dump;
+    in property <bool> updates-readonly;
+    property <string> temporary-update-hint: Locale.text("Нет прав на запись. Выбор действует до перезапуска.", "No write access. Your choice applies until restart.");
+    in property <bool> updates-confirmed;
+    property <bool> reading-notes;
+    pure callback release-notes(bool) -> string;
+    in property <int> update-mode;
+    in property <bool> update-beta;
+    in property <bool> checking-updates;
+    in property <bool> downloading;
+    in property <int> package-status;
+    property <string> package-hint: root.package-status == 1 ? Locale.text("Файлы проверены. Установка перед игрой или при перезапуске лаунчера.","Files verified. Installs before playing or on launcher restart.")
+        : root.package-status == 2 ? Locale.text("Не удалось загрузить или проверить файлы.","Download or verification failed.")
+        : root.package-status == 3 ? Locale.text("Нет доступа к папке. Только уведомления.","Folder unavailable. Notifications only.") : "";
+    in property <bool> update-save-failed;
+    in property <string> last-check;
+    in property <string> release-version;
+    in property <int> update-status;
+    property <bool> update-editable: root.session-owner && !root.switching && !root.checking-updates;
+    property <bool> release-ready: root.update-mode != 2 && root.release-version != "" && root.updates-confirmed;
+    property <[string]> update-choices: [Locale.text("Автоматически","Automatic"),Locale.text("Только сообщать","Notify only"),Locale.text("Не проверять","Do not check")];
+    property <string> update-hint: !root.session-owner ? Locale.text("Настройки недоступны.","Settings unavailable.")
+        : !root.updates-confirmed ? Locale.text("Выберите режим для первой проверки.","Choose a mode before the first check.")
+        : root.update-mode == 2 ? Locale.text("Проверка отключена.","Checks disabled.")
+        : root.downloading ? Locale.text("Загружаю и проверяю файлы…","Downloading and verifying…")
+        : root.checking-updates ? Locale.text("Проверяю GitHub…","Checking GitHub…")
+        : root.game-running || root.game-starting ? Locale.text("Проверка доступна после выхода из игры.","Checks resume when the game closes.")
+        : root.update-status == 0 ? Locale.text("Проверок пока не было.","No checks yet.")
+        : root.last-check + " · " + (root.update-status == 1 ? Locale.text("Не удалось проверить","Check failed")
+        : root.update-status == 2 ? Locale.text("Новых версий нет","Up to date")
+        : root.update-status == 4 ? Locale.text("Версия пропущена","Version skipped")
+        : Locale.text("Доступна версия ","Available version ") + root.release-version);
+    callback choose-updates(int,bool);
+    callback check-updates(bool);
+    callback finish-check(int,string);
+    callback open-release();
+    callback skip-update();
+    callback allow-dump(bool);
+    in property <string> live-hint;
+    in property <string> final-hint;
+    in property <string> table-hint;
+    in property <string> backdrop-hint;
+    callback set-smooth(bool);
+    callback save-backdrop(bool);
+    callback configure-overlay(bool, int);
+    callback bind-key(bool, int, int);
+    callback sync-keys();
+    in property <bool> can-record;
+    in-out property <Section> section;
+    in property <ProfileData> profile-data;
+    in-out property <int> profile-mode;
+    callback cycle-profile(int);
+    callback open-profile();
+    in property <ProfileTrend> trend;
+    in-out property <bool> date-editor;
+    in-out property <bool> duel-open;
+    in property <DuelData> duel;
+    callback duel-change(int,string);
+    property<int> matrix-row;
+    property<int> matrix-col;
+    property<int> matrix-top;
+    in property <[MatchItem]> profile-rows;
+    callback refresh-profile-rows();
+    callback prepare-profile-row(int,bool)->bool;
+    property <int> preview-at:-1;
+    property <bool> preview-active;
+    property <bool> boards;
+    property <bool> mkx-source:root.boards || (root.roster-open && root.roster.source>=1 && root.roster.source<=3);
+    property <int> profile-tab:root.duel-open ? (root.duel.grid.open ? 4 : 3)
+        : root.boards ? 7 : root.roster-open ? (root.mkx-source ? 6 : root.roster.source==5 ? 2 : 1)
+        : root.sets-open && root.trend-open ? 5 : 0;
+    function profile-action(i:int,kind:int) {
+        if i<0 || i>=root.profile-rows.length || !root.can-open || root.edit-busy || root.preview-active {return;}
+        let group=root.profile-rows[i].badge!="";
+        if group && kind!=0 {return;}
+        if !root.prepare-profile-row(i,group) {return;}
+        root.preview-active=true;
+        let index = root.section==Section.game ? 0 : i;
+        root.selected=index;
+        if group {root.open-set(index);}
+        else if kind==1 {root.toggle-star(index);}
+        else if kind==2 {root.edit-record(index,false);}
+        else if kind==3 {root.restore-record(index);}
+        else if root.mods-restored {root.review-mods();}
+        else if root.ready-to-watch {root.watch(index);}
+        else {root.settings-tab=0;root.navigate(Section.settings);}
+    }
+    Timer {
+        running:root.preview-active && root.requested==DialogKind.none && !root.dialog-active && !root.edit-busy && !root.opening;
+        interval:Theme.first-frame;
+        triggered=>{root.preview-active=false;root.recent-match(-1);root.refresh-profile-rows();}
+    }
+    property <int> usage-portrait;
+    function featured-fighter(i:int) {
+        if i >= root.profile-data.featured.length || root.trend.loading { return; }
+        root.navigate(Section.profile);
+        root.choose-profile-tab(1);
+        let key = root.profile-data.featured[i];
+        if key == 0 {
+            root.usage-portrait=root.profile-data.top[i].portrait;
+            root.roster-change(0,4);
+        }
+        else {
+            if root.trend.preset!=0 {root.select-period(0,"","");}
+            root.roster-last = 0 - key;
+            root.roster-change(2,key);
+        }
+    }
+    function choose-profile-tab(tab:int) {
+        root.usage-portrait=0;
+        root.roster-cursor=-1;root.rival-suggesting=false;
+        root.entering=root.animations;root.preview-at=-1;
+        root.duel-open=false;root.duel-change(98,"");
+        root.boards=tab==7;
+        root.trend-open=tab==0 || tab==5;
+        root.sets-open=tab==5;
+        root.roster-open=tab==1 || tab==2 || tab==6;
+        if root.roster-open {
+            root.roster-last=-1;root.opponent-search="";
+            root.roster-change(0,tab==6 ? 1+root.profile-mode : tab==2 ? 5 : 0);
+        }
+        if tab==3 || tab==4 {root.open-duel(tab==4 ? -2 : -1);}
+        root.date-editor=false;
+    }
+    function open-duel(i:int) {
+        root.matrix-row=0;root.matrix-col=0;root.matrix-top=0;
+        root.duel-open=true;root.duel-change(i==-2 ? 97 : 100+i,"");
+    }
+    function close-duel() {
+        if root.duel.nested {root.duel-change(43,"");}
+        else {root.duel-open=false;root.duel-change(98,"");}
+    }
+    changed duel-open => { if root.section==Section.profile {root.entering=root.animations;} }
+    in-out property <bool> trend-open;
+    in-out property <bool> sets-open;
+    changed sets-open => { if root.section==Section.profile {root.entering=root.animations;if root.sets-open {root.refresh-profile-rows();}} }
+    in property <FighterTable> roster;
+    in-out property <bool> roster-open;
+    property <int> roster-last:-1;
+    property <int> roster-cursor:-1;
+    property <bool> rival-suggesting;
+    in-out property <string> opponent-search;
+    callback roster-change(int,int);
+    changed roster-open => { if root.section==Section.profile {root.entering=root.animations;} }
+    in property <bool> from-trend;
+    in-out property <bool> trend-rate:true;
+    in-out property <int> trend-key:-1;
+    callback select-period(int,string,string);
+    callback recent-match(int);
+    in property <string> recent-caption;
+    in property <bool> gpu-available;
+    in property <bool> gpu-enabled;
+    in property <bool> gpu-at-start;
+    callback set-gpu(bool);
+    in property <bool> home-light-choice: false;
+    out property <bool> can-light: root.gpu-enabled && root.hardware-window;
+    out property <bool> home-light: root.home-light-choice && root.can-light;
+    in property <bool> hardware-window;
+    callback set-home-light(bool);
+    changed home-light => { root.backdrop-portrait = -1; }
+    in property <bool> animations: true;
+    callback set-animations(bool);
+    changed animations => {
+        Theme.animations = root.animations;
+        if root.home-light && root.hardware-window { root.backdrop-portrait = -1; }
+    }
+    property <bool> entering;
+    changed settings-tab => { if root.section == Section.settings { root.entering = root.animations; } }
+    changed trend-open => { if root.section==Section.profile {root.entering=root.animations;} }
+    changed section => {
+        root.about-pending = false;
+        root.entering = root.animations;
+        if root.section == Section.profile {root.open-profile();}
+        else if root.section==Section.game {root.preview-at=-1;root.refresh-profile-rows();}
+    }
+    Timer {
+        running: root.entering;
+        interval: Theme.first-frame;
+        triggered => { root.entering = false; }
+    }
+    property <float> shade: root.entering ? Theme.page-shade : 0;
+    animate shade { duration: root.entering ? 0ms : Theme.page-duration; easing: ease-in-out; }
+    function navigate(target: Section) {
+        root.about-pending = target == Section.about && !root.about-ready;
+        if root.about-pending { return; }
+        if root.recent-caption != "" { root.recent-match(-1); }
+        root.history-summary = false;
+        root.suggesting = false;
+        root.section = target;
+        if target == Section.settings { root.refresh-binding(); }
+    }
+    in property <string> app-version;
+    in property <string> app-license;
+    in property <string> format-version;
+    in property <string> game-path;
+    in property <[string]> mod-paths;
+    in property <string> mod-error;
+    in property <string> mod-backup;
+    in property <bool> mods-suspended;
+    in property <bool> mods-restored;
+    callback review-mods();
+    callback exit-launcher();
+    callback confirm-mods();
+    out property <bool> mod-dialog: root.mod-paths.length > 0 || root.mod-error != "";
+    callback set-recording(int);
+    callback toggle-plugin(bool);
+    callback refresh-binding();
+    in-out property <bool> startup-enabled;
+    in property <bool> startup-available;
+    in property <bool> startup-moved;
+    in property <string> startup-hint;
+    callback toggle-startup(bool);
+    in-out property <bool> offer-association;
+    in property <bool> associated;
+    in property <bool> association-available;
+    in property <string> association-hint;
+    callback toggle-association(bool);
+    property <string> association-label: Locale.text("Открывать файлы .mkxr лаунчером", "Open .mkxr files with MKX Hub");
+
+    // --- actions ---
+    callback play-game();
+    property <bool> can-choose-folder: root.session-owner && !root.mods-suspended && root.can-open && !root.switching;
+    property <bool> can-launch: root.game-found ? root.can-play-game : root.can-choose-folder;
+    property <string> launch-label: root.preparing
+        ? (root.slow-start ? Locale.text("Проверяю игру…", "Checking game…") : Locale.text("Играть", "Play"))
+        : !root.game-found ? (root.section == Section.game ? Locale.text("Указать папку игры…", "Locate game…") : Locale.text("Указать путь…", "Locate game…"))
+        : root.game-running ? Locale.text("Игра запущена", "Game running")
+        : root.game-starting ? Locale.text("Запускаю…", "Starting…") : Locale.text("Играть", "Play");
+    function launch() {
+        if !root.can-launch { return; }
+        if !root.game-found {
+            if root.section == Section.settings { root.choose-game-dir(); }
+            else { root.settings-tab = 0; root.navigate(Section.settings); }
+        } else if root.mods-restored { root.review-mods(); }
+        else { root.play-game(); }
+    }
+    callback refresh-game();
+    callback game-exited(int, bool);
+    callback watch(int);
+    in-out property <WatchPhase> watch-phase;
+    out property <bool> watching: root.watch-phase != WatchPhase.idle;
+    callback cancel-watch();
+    callback open-file();
+    in property <bool> opening;
+    in property <int> drag-count;
+    out property <bool> can-open: !root.preparing && !root.set-open && !root.reading-notes && !root.reviewing && !root.watching && !root.mod-dialog && root.preview-title == "" && root.edit-file == ""
+        && root.new-folder == "" && !root.saving && !root.opening;
+    in property <string> viewer;
+    callback next-request();
+    changed can-open => { if root.can-open { root.next-request(); } }
+    callback refresh-card();
+    callback preview-action(int);
+    callback toggle-star(int);
+    callback edit-record(int, bool);
+    callback restore-record(int);
+    in-out property <string> imported-path;
+    in-out property <bool> hidden-import;
+    property <bool> restoring;
+    property <ArchiveFilters> saved-filters;
+    property <ArchiveFilters> ordinary;
+    property <bool> ordinary-extra;
+    function snapshot()->ArchiveFilters { return {player:root.player-filter, fighter:root.fighter-filter, key:root.fighter-key, from-date:root.from-date, until-date:root.until-date, outcome:root.outcome, perspective:root.perspective, favorites:root.favorites-only, recorded:root.recorded-only}; }
+    function apply-filters(f:ArchiveFilters) {
+        root.player-filter = f.player; root.fighter-filter = f.fighter;
+        root.fighter-key = f.key; root.from-date = f.from-date;
+        root.until-date = f.until-date; root.outcome = f.outcome;
+        root.perspective = f.perspective; root.favorites-only = f.favorites; root.recorded-only = f.recorded;
+        root.suggesting=false;
+    }
+    public function begin-segment() {
+        root.ordinary=root.snapshot();
+        root.ordinary-extra=root.extra-filters;
+        root.extra-filters=false;
+        root.reset-fields();
+    }
+    public function restore-history() {
+        root.apply-filters(root.ordinary);
+        root.extra-filters=root.ordinary-extra;
+    }
+    function reset-fields() {
+        root.from-date = ""; root.until-date = "";
+        root.outcome = 0; root.perspective = 0;
+        root.suggesting = false;
+        root.player-filter = ""; root.fighter-filter = ""; root.fighter-key = "";
+        root.favorites-only = false; root.recorded-only = false;
+    }
+    function clear-filters() {
+        root.reset-fields();
+        root.filters-changed();
+    }
+    function reveal-import() {
+        root.saved-filters=root.snapshot();
+        root.restoring=true;
+        root.clear-filters();
+    }
+    function restore-filters() {
+        root.apply-filters(root.saved-filters);
+        root.restoring=false;
+        root.filters-changed();
+    }
+    property <bool> ready-to-watch: root.asset-dir != "" && root.can-record && !root.mods-restored
+        && (root.plugin-active || (!root.game-running && root.connected && root.binding-error == ""));
+    property <string> unavailable: root.game-found && root.asset-dir == "" ? Locale.text("Версия игры не поддерживается.", "Unsupported game version.")
+        : root.asset-dir == "" ? Locale.text("Выберите папку игры в настройках.", "Select the game folder in Settings.")
+        : root.mods-restored ? Locale.text("Для просмотра отключите моды.", "Disable mods for playback.")
+        : !root.session-owner ? Locale.text("Закройте другую копию лаунчера.", "Close the other launcher instance.")
+        : !root.can-record ? Locale.text("Просмотр недоступен. Проверьте настройки игры.", "Playback unavailable. Check game settings.")
+        : root.game-running && root.plugin-error != "" ? root.plugin-error
+        : root.binding-error != "" ? root.binding-error
+        : !root.connected ? Locale.text("Для просмотра настройте связь с игрой.", "Set up game integration to watch recordings.")
+        : Locale.text("Нет связи с игрой. Перезапустите игру с открытым лаунчером.", "Restart the game with the launcher open to reconnect.");
+    in property <bool> sharing;
+    callback edit-action(int);
+    in-out property <bool> favorites-only;
+    in-out property <bool> recorded-only;
+    in property <string> edit-file;
+    in property <string> edit-path;
+    in property <string> edit-copy;
+    in property <string> edit-error;
+    in property <bool> edit-busy;
+    in property <string> preview-title;
+    in property <MatchItem> card;
+    in property <string> card-caption;
+    callback choose-game-dir();
+    callback find-game();
+    in-out property <string> new-folder;
+    in property <string> folder-error;
+    in property <bool> switching;
+    in property <bool> saving;
+    callback switch-folder(bool);
+    callback folder-finished(bool, string, bool);
+    callback open-old-folder(string);
+    callback choose-archive-dir();
+    callback open-logs();
+    callback feedback(FeedbackAction);
+    callback report-folder();
+    callback check-reports();
+    callback dismiss-report();
+    in property <string> live-version;
+    in property <string> report-version;
+    in property <string> report-name;
+    in property <string> report-text;
+    in property <string> report-error;
+    in property <bool> report-pending;
+    in property <bool> report-game-exit;
+    in property <bool> report-fault;
+    in property <string> functions-ru;
+    in property <string> functions-en;
+    property <string> report-functions: Locale.text(root.functions-ru, root.functions-en);
+    property <bool> report-startup: root.report-functions != "";
+    in-out property <bool> reviewing;
+    property <bool> expanded-report;
+    changed presented => { if self.presented != DialogKind.report { self.expanded-report = false; } }
+    property <bool> show-report: root.report-pending && !root.watching && !root.reviewing;
+    in property <string> recording-problem;
+    property <string> report-title:
+        root.recording-problem == "GameSave" ? Locale.text("Игра не смогла сохранить матч.", "The game could not save the match.")
+        : root.recording-problem == "ReadSlot" ? Locale.text("Не удалось прочитать запись матча из игры.", "Could not read the recording from the game.")
+        : root.recording-problem == "ArchiveWrite" ? Locale.text("Не удалось сохранить файл записи.", "Could not save the recording file.")
+        : root.recording-problem == "ScoreWrite" ? Locale.text("Не удалось обновить счёт в записи.", "Could not update the score in the recording.")
+        : root.report-game-exit
+        ? Locale.text("Игра завершилась с ошибкой. Сохранён отчёт.", "The game exited with an error. A report was saved.")
+        : root.report-startup
+        ? Locale.text("Не все игровые функции запустились.", "Some game features failed to start.")
+        : Locale.text("Произошёл сбой. Сохранён отчёт.", "A previous session encountered an error.");
+    callback archive-ready();
+    callback refresh-archive();
+    callback rebuild-archive();
+    callback import-recent();
+    in property <bool> importing;
+    callback check-recent();
+    in-out property <bool> probing;
+    in-out property <bool> probe-again;
+    in property <int> recent-count: -1;
+    in property <bool> recent-errors;
+    out property <bool> needs-recent: (root.section == Section.archive && root.rows.length == 0 && !root.favorites-only && !root.recorded-only && !root.has-extra && root.player-filter == "" && root.fighter-filter == "")
+        || (root.section == Section.settings && root.settings-tab == 2);
+    changed needs-recent => { if root.needs-recent { root.check-recent(); } }
+    property <string> recent-hint: root.importing ? Locale.text("Импортируем записи из Steam…", "Importing Steam recordings…")
+        : root.probing ? Locale.text("Проверяем записи в Steam…", "Checking Steam recordings…")
+        : root.recent-count < 0 ? Locale.text("Не удалось проверить записи Steam.", "Could not check Steam recordings.")
+        : root.recent-count > 0 ? Locale.text("Новых записей в Steam: ", "New recordings in Steam: ") + root.recent-count + "."
+        : root.recent-errors ? Locale.text("Новых записей не найдено. Часть файлов недоступна.", "No new recordings found. Some files could not be read.")
+        : Locale.text("В Steam нет новых записей MKX.", "No new MKX recordings in Steam.");
+    property <string> recent-scope: root.recent-count > 0 && root.recent-enabled
+        ? Locale.text("Лаунчер скопирует записи всех аккаунтов Steam на этом компьютере. Оригиналы останутся на месте.", "The launcher copies recordings from all Steam accounts on this PC. The originals stay in place.") : "";
+    property <string> recent-summary: root.recent-hint + (root.recent-scope == "" ? "" : " " + root.recent-scope);
+    property <string> recent-action: root.recent-count > 0 ? Locale.text("Импортировать из Steam", "Import from Steam") : Locale.text("Проверить ещё раз", "Check again");
+    property <bool> recent-enabled: !root.probing && !root.importing && !root.switching;
+    function recent-command() {
+        if root.recent-count > 0 { root.import-recent(); }
+        else { root.check-recent(); }
+    }
+    callback filters-changed();
+    callback open-hints();
+    callback calendar-page(string, string, int, int) -> MonthPage;
+
+    public function cancel-dialog() -> bool {
+        if root.leaving-dialog { return true; }
+        if root.mod-dialog { root.exit-launcher(); }
+        else if root.preview-title != "" { root.preview-action(0); }
+        else if root.edit-file != "" { if !root.edit-busy { root.edit-action(0); } }
+        else if root.new-folder != "" { if !root.switching { root.new-folder = ""; } }
+        else if root.reviewing { root.dismiss-report(); }
+        else if root.reading-notes { root.reading-notes = false; }
+        else if root.set-open { if root.set-layer > 0 {root.set-layer = 0;} else {root.set-open=false;} }
+        else if root.section==Section.archive && root.from-trend && !root.suggesting {root.navigate(Section.profile);}
+        else if root.section==Section.profile {
+            if root.rival-suggesting {root.rival-suggesting=false;}
+            else if root.date-editor {root.date-editor=false;}
+            else if root.duel-open && root.duel.field!=0 {root.duel-change(11,"");}
+            else if root.duel-open {root.close-duel();}
+            else if root.profile-tab==1 && root.roster.source==4 {root.roster-change(0,0);}
+            else if root.profile-tab!=0 {root.choose-profile-tab(0);}
+            else {root.navigate(Section.game);}
+        }
+        else { return false; }
+        return true;
+    }
+
+    property <DialogKind> requested: root.mod-dialog ? DialogKind.mods
+        : root.preview-title != "" ? DialogKind.preview
+        : root.edit-file != "" ? DialogKind.recording
+        : root.new-folder != "" ? DialogKind.transfer
+        : root.reviewing ? DialogKind.report
+        : root.reading-notes ? DialogKind.notes : root.set-open ? DialogKind.series : DialogKind.none;
+    property <DialogKind> presented;
+    property <string> dialog-file;
+    property <string> current-file: root.preview-title != "" ? root.preview-title
+        : root.edit-file != "" ? root.edit-file : root.new-folder;
+    changed current-file => { if self.current-file != "" { self.dialog-file = self.current-file; } }
+    property <bool> dialog-active: root.presented != DialogKind.none;
+    property <bool> leaving-dialog: root.dialog-active && root.requested == DialogKind.none;
+    function finish-dialog() {
+        if root.leaving-dialog {
+            modal.close();
+            root.presented = DialogKind.none;
+            root.dialog-file = "";
+            Theme.dialog-active = false;
+        }
+    }
+    changed requested => {
+        Theme.dialog-interactive = self.requested != DialogKind.none;
+        if self.requested != DialogKind.none {
+            if !self.dialog-active { modal.show(); }
+            self.dialog-file = self.current-file;
+            self.presented = self.requested;
+            Theme.dialog-active = true;
+        } else if !self.animations { self.finish-dialog(); }
+    }
+    Timer {
+        running: root.leaving-dialog;
+        interval: Theme.highlight-duration;
+        triggered => { root.finish-dialog(); }
+    }
+    modal := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        ModalLayer {
+            width: root.width;
+            height: root.height;
+            leaving: root.leaving-dialog;
+            if root.presented == DialogKind.series: SetWindow {
+                art: root.art; head: root.set-head; items: root.set-items;
+                left-stats: root.left-stats; right-stats: root.right-stats;
+                start: root.set-start; at: root.set-at; count: root.set-len; all: root.set-all;
+                layer <=> root.set-layer;
+                busy: root.edit-busy || root.watching;
+                playing-key:root.playing-key; pending-key:root.pending-key; outcome:root.outcome;
+                ready: root.ready-to-watch;
+                go(n) => {root.set-move(n);}
+                find-number(n) => {root.set-number(n);}
+                toggle => {root.set-toggle();}
+                close => {root.set-open=false;}
+                star => {root.toggle-star(-2);}
+                remove => {root.edit-record(-2,false);}
+                share => {root.edit-record(-2,true);}
+                restore => {root.restore-record(-2);}
+                watch => {root.set-open=false; root.watch(-2);}
+            }
+            if root.presented == DialogKind.mods: compatibility := Rectangle {
+                property <string> error-message: root.mod-error;
+                property <int> copy-result;
+                changed error-message => {
+                    self.copy-result = 0;
+                    if self.error-message != "" { exit-mods.focus(); }
+                }
+                width: min(Theme.mods-width, root.width - Theme.dialog-span);
+                height: min(Theme.mods-height, root.height - Theme.dialog-span);
+                x: (root.width - self.width)/2;
+                y: (root.height - self.height)/2;
+                border-radius: Theme.dialog-radius;
+                border-width: Theme.stroke;
+                border-color: Theme.panel-outline;
+                background: Theme.panel;
+                VerticalBox {
+                    padding: Theme.dialog-padding;
+                    spacing: Theme.dialog-gap;
+                    Text { text: Locale.text("MKX HUB    /    СОВМЕСТИМОСТЬ", "MKX HUB    /    COMPATIBILITY"); color: Theme.gold; font-size: Theme.label-size; letter-spacing: Theme.label-spacing; }
+                    Text { text: root.mod-error != "" ? Locale.text("Не удалось подготовить игру", "Could not prepare the game") : Locale.text("Обнаружены сторонние моды", "Third-party mods detected");
+                        color: Theme.text; font-size: Theme.title-size; font-weight: Theme.semibold; }
+                    Text { text: root.mod-error != "" ? Locale.text("Подключение приостановлено. Проверьте файлы и откройте лаунчер заново.", "Connection paused. Check the files and reopen the launcher.")
+                            : Locale.text("Эти моды могут мешать записи и просмотру матчей. Лаунчер временно перенесёт их в свою папку backups\\mods. ", "These mods may interfere with recording and playback. The launcher temporarily moves them to its backups\\mods folder. ") + root.mods-return;
+                        wrap: word-wrap; color: Theme.description; }
+                    if root.mod-error != "": error-view := ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: error-details.preferred-height;
+                        error-details := Text {
+                            y: 0px;
+                            width: error-view.width - Theme.notice-scroll-gap;
+                            text: root.mod-error;
+                            color: Theme.gold;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if compatibility.copy-result != 0: Text {
+                        accessible-live-region: polite;
+                        text: compatibility.copy-result == 1
+                            ? Locale.text("Путь к папке резерва скопирован.", "Backup folder path copied.")
+                            : Locale.text("Не удалось скопировать путь. Повторите попытку.", "Could not copy the path. Try again.");
+                        color: compatibility.copy-result == 1 ? Theme.win : Theme.gold;
+                        wrap: word-wrap;
+                    }
+                    if root.mod-error == "": ListView {
+                        vertical-stretch: 1;
+                        for name in root.mod-paths: Rectangle {
+                            height: max(Theme.mod-height, row.preferred-height + Theme.mod-extra);
+                            background: Theme.background;
+                            row := Text { x: Theme.mod-inset; width: parent.width - Theme.mod-span; text: name; color: Theme.text; wrap: char-wrap; vertical-alignment: center; }
+                        }
+                    }
+                    if root.game-running: Status { text: Locale.text("Сначала закройте игру.", "Close the game first."); color: Theme.gold; }
+                    HorizontalBox {
+                        padding: 0;
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.mod-error != "" && root.mod-backup != "": DialogButton {
+                            text: Locale.text("Скопировать путь к резерву", "Copy backup folder path");
+                            clicked => { compatibility.copy-result = root.copy-text(root.mod-backup) ? 1 : -1; }
+                        }
+                        exit-mods := DialogButton { init => { self.focus(); } text: Locale.text("Выйти", "Exit"); clicked => { root.exit-launcher(); } }
+                        if root.mod-error == "": DialogButton {
+                            text: Locale.text("Продолжить без модов", "Continue without mods");
+                            primary: true;
+                            enabled: !root.game-running;
+                            clicked => { root.confirm-mods(); }
+                        }
+                    }
+                }
+            }
+            if root.presented == DialogKind.preview: Rectangle {
+                width: min(Theme.replay-width, root.width - Theme.dialog-span);
+                height: preview-body.preferred-height;
+                x: (root.width - self.width)/2;
+                y: (root.height - self.height)/2;
+                background: Theme.panel;
+                border-width: Theme.stroke;
+                border-radius: Theme.dialog-radius;
+                border-color: Theme.panel-outline;
+                preview-body := VerticalLayout {
+                    padding: Theme.dialog-padding;
+                    spacing: Theme.dialog-gap + Theme.focus-gap;
+                    VerticalLayout {
+                        spacing: Theme.gap;
+                        Text { text: Locale.text("ПРОСМОТР ЗАПИСИ", "REPLAY PREVIEW"); color: Theme.gold; font-size: Theme.label-size; letter-spacing: Theme.label-spacing; }
+                        MatchCard { item: root.card; art: root.art; caption: root.card-caption; }
+                        if !root.ready-to-watch: Text {text: root.unavailable; color: Theme.gold; wrap: word-wrap;}
+                        Text { text: root.dialog-file; color: Theme.secondary; font-size: Theme.caption-size; overflow: elide; }
+                    }
+                    Rectangle { height: Theme.stroke; background: Theme.border; }
+                    HorizontalBox {
+                        padding: 0;
+                        spacing: Theme.gap;
+                        DialogButton { init => { self.focus(); } text: Locale.text("Закрыть", "Close"); clicked => { root.preview-action(0); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        DialogButton { text: Locale.text("Сохранить запись", "Save recording"); clicked => { root.preview-action(1); } }
+                        DialogButton { icon: @image-url("../../crates/ui/play.svg"); text: Locale.text("Смотреть", "Watch"); primary: true; enabled: root.ready-to-watch;
+                            clicked => { root.preview-action(2); } }
+                    }
+                }
+            }
+
+            if root.presented == DialogKind.recording: editor-dialog := Rectangle {
+                property <bool> show-path;
+                width: Theme.replay-width;
+                height: Theme.editor-height - (root.sharing ? Theme.control-height : 0px) + (self.show-path ? 2 * Theme.control-height + Theme.gap : 0px);
+                x: (root.width - self.width)/2;
+                y: (root.height - self.height)/2;
+                background: Theme.panel;
+                border-width: Theme.stroke;
+                border-radius: Theme.dialog-radius;
+                border-color: Theme.panel-outline;
+                VerticalBox {
+                    padding: Theme.editor-padding;
+                    spacing: Theme.gap;
+                    HorizontalBox {
+                        padding: 0;
+                        Text { text: root.sharing ? Locale.text("ВЫБЕРИТЕ КОПИЮ", "CHOOSE A RECORDING") : Locale.text("УДАЛЕНИЕ ЗАПИСИ", "DELETE REPLAY"); color: !root.sharing ? Theme.loss : Theme.gold; font-weight: Theme.semibold; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.edit-copy != "": DialogButton {
+                            text: root.edit-copy;
+                            enabled: !root.edit-busy;
+                            clicked => { root.edit-action(3); }
+                        }
+                    }
+                    MatchCard { item: root.card; art: root.art; caption: root.card-caption; }
+                    Text {
+                        text: root.dialog-file; color: Theme.secondary;
+                        font-size: Theme.caption-size; wrap: char-wrap;
+                        accessible-description: root.edit-path;
+                    }
+                    if editor-dialog.show-path: path-view := ScrollView {
+                        height: 2 * Theme.control-height;
+                        content-width: self.width;
+                        content-height: path-details.preferred-height;
+                        path-details := Text {
+                            y: 0px;
+                            width: path-view.width - Theme.notice-scroll-gap;
+                            text: root.edit-path;
+                            color: Theme.description; font-size: Theme.caption-size; wrap: char-wrap;
+                        }
+                    }
+                    if root.sharing: Rectangle { vertical-stretch: 1; }
+                    if !root.sharing: Text {
+                        text: Locale.text("Переместить файл записи в корзину? Матч останется в истории. Другие копии сохранятся.", "Move this recording to trash? The match stays in your history. Other copies are kept.");
+                        color: Theme.text; wrap: word-wrap; vertical-stretch: 1; vertical-alignment: center;
+                    }
+                    Text { text: root.edit-busy ? Locale.text("Обновляю записи…", "Updating recordings…") : root.edit-error; color: Theme.gold; wrap: word-wrap; accessible-live-region: polite; }
+                    HorizontalBox {
+                        padding: 0;
+                        DialogButton {
+                            text: editor-dialog.show-path ? Locale.text("Скрыть путь", "Hide path") : Locale.text("Показать путь", "Show path");
+                            accessible-description: root.edit-path;
+                            clicked => { editor-dialog.show-path = !editor-dialog.show-path; }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        DialogButton {
+                            init => { self.focus(); } text: Locale.text("Отмена", "Cancel"); enabled: !root.edit-busy;
+                            clicked => { root.edit-action(0); }
+                        }
+                        DialogButton {
+                            text: root.sharing ? Locale.text("Показать в Проводнике", "Show in Explorer") : Locale.text("Удалить запись", "Delete recording");
+                            primary: root.sharing;
+                            destructive: !root.sharing;
+                            enabled: !root.edit-busy;
+                            clicked => { root.edit-action(root.sharing ? 1 : 2); }
+                        }
+                    }
+                }
+            }
+
+            if root.presented == DialogKind.transfer: Rectangle {
+                width: min(Theme.move-width, root.width - Theme.dialog-span);
+                height: min(Theme.move-height, root.height - Theme.dialog-span);
+                x: (root.width - self.width)/2;
+                y: (root.height - self.height)/2;
+                background: Theme.panel;
+                border-radius: Theme.dialog-radius;
+                border-width: Theme.stroke;
+                border-color: Theme.panel-outline;
+                VerticalBox {
+                    padding: Theme.editor-padding;
+                    spacing: Theme.gap;
+                    Text { text: root.switching ? Locale.text("Подготовка записей…", "Preparing recordings…") : Locale.text("Перенести записи в новую папку?", "Move recordings to the new folder?"); font-size: Theme.title-size; font-weight: Theme.semibold; color: Theme.text; }
+                    Status { text: Locale.text("Сейчас   ", "Current   ") + root.archive-dir; wrap: char-wrap; max-height: 2 * Theme.control-height; overflow: elide; }
+                    Text { text: Locale.text("Новая   ", "New   ") + root.dialog-file; color: Theme.accent; wrap: char-wrap; overflow: elide; vertical-stretch: 1; }
+                    Text {
+                        text: Locale.text("При переносе лаунчер проверит копии перед удалением исходных .mkxr. Существующие файлы не будут перезаписаны. Без переноса записи останутся в старой папке.", "Moving verifies each copy before deleting the original .mkxr file. Existing files will be kept. Switching without moving leaves recordings in the old folder.");
+                        color: Theme.secondary; wrap: word-wrap;
+                    }
+                    Text { text: root.folder-error; color: Theme.gold; wrap: word-wrap; overflow: elide; }
+                    HorizontalBox {
+                        padding: 0;
+                        DialogButton { init => { self.focus(); } text: Locale.text("Отмена", "Cancel"); enabled: !root.switching; clicked => { root.new-folder = ""; } }
+                        Rectangle { horizontal-stretch: 1; }
+                        DialogButton { text: Locale.text("Сменить без переноса", "Switch without moving"); enabled: !root.switching; clicked => { root.switch-folder(false); } }
+                        DialogButton { text: Locale.text("Перенести записи", "Move recordings"); primary: true; enabled: !root.switching; clicked => { root.switch-folder(true); } }
+                    }
+                }
+            }
+
+            if root.presented == DialogKind.report: Rectangle {
+                width: min(Theme.replay-width, root.width - Theme.dialog-span);
+                height: min(Theme.mods-height, root.height - Theme.dialog-span);
+                background: Theme.panel;
+                border-width: Theme.stroke;
+                border-radius: Theme.dialog-radius;
+                border-color: Theme.panel-outline;
+                VerticalBox {
+                    padding: Theme.dialog-padding;
+                    spacing: Theme.gap;
+                    Text { text: Locale.text("ПОСЛЕДНИЙ ОТЧЁТ", "LATEST REPORT"); color: Theme.gold; font-size: Theme.label-size; letter-spacing: Theme.label-spacing; }
+                    Text { text: root.report-startup ? Locale.text("Запуск игры", "Game startup") : root.report-title; color: Theme.text; font-weight: Theme.semibold; }
+                    if root.recording-problem == "ArchiveWrite" || root.recording-problem == "ScoreWrite": Text {
+                        text: Locale.text("Проверьте свободное место и доступ к папке записей.", "Check available disk space and access to the recordings folder.");
+                        wrap: word-wrap;
+                        color: Theme.secondary;
+                    }
+                    if root.report-game-exit: Text {
+                        text: root.report-fault ? Locale.text("Перед выходом Windows зарегистрировала исключение в игровом модуле. В отчёте указаны смещения внутри модуля.", "Windows recorded an exception in the game module before exit. The report lists offsets within that module.")
+                            : Locale.text("Игровой модуль был загружен. По коду выхода нельзя определить причину сбоя.", "The game module was loaded. The exit code alone cannot identify the cause.");
+                        wrap: word-wrap;
+                        color: Theme.secondary;
+                    }
+                    if root.report-startup: Text {
+                        text: Locale.text("Не удалось включить ", "Could not enable ") + root.report-functions + ".";
+                        wrap: word-wrap;
+                        color: Theme.text;
+                    }
+                    DialogButton {
+                        text: root.expanded-report ? Locale.text("Скрыть данные отчёта", "Hide report details") : Locale.text("Данные отчёта", "Report details");
+                        clicked => { root.expanded-report = !root.expanded-report; }
+                    }
+                    if !root.expanded-report: Rectangle { vertical-stretch: 1; }
+                    if root.expanded-report: report-view := ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: report-body.preferred-height;
+                        report-body := Text {
+                            y: 0px;
+                            width: report-view.width - Theme.notice-scroll-gap;
+                            text: root.report-text;
+                            wrap: char-wrap;
+                            font-size: Theme.caption-size;
+                            color: Theme.secondary;
+                        }
+                    }
+                    Text {
+                        text: Locale.text("В ZIP войдёт только report.txt. Проверьте его в разделе «Данные отчёта». Прикрепить ZIP к форме GitHub можно вручную.", "The ZIP contains only report.txt. Review it under Report details. You can attach the ZIP to the GitHub form manually.");
+                        font-size: Theme.caption-size; color: Theme.secondary; wrap: word-wrap;
+                    }
+                    if root.report-error != "" || root.report-zip != "": Text {
+                        text: root.report-copy-status != "" ? root.report-copy-status
+                            : root.report-error != "" ? root.report-error
+                            : Locale.text("ZIP готов. ", "ZIP ready. ") + root.report-zip;
+                        color: root.report-copy-status == root.copy-success || (root.report-copy-status == "" && root.report-error == "") ? Theme.win : Theme.gold;
+                        wrap: word-wrap;
+                    }
+                    HorizontalBox {
+                        padding: 0;
+                        DialogButton { init => { self.focus(); } text: Locale.text("Закрыть", "Close"); clicked => { root.dismiss-report(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.report-zip != "": DialogButton {
+                            text: Locale.text("Показать ZIP", "Show ZIP");
+                            clicked => { root.report-copy-status = ""; root.feedback(FeedbackAction.show-zip); }
+                        }
+                        if root.report-link != "": DialogButton {
+                            text: Locale.text("Скопировать ссылку", "Copy link");
+                            clicked => { root.report-copy-status = root.copy-text(root.report-link) ? root.copy-success : root.copy-error; }
+                        }
+                        DialogButton {
+                            text: root.report-zip != "" ? Locale.text("Открыть GitHub", "Open GitHub")
+                                : Locale.text("Подготовить ZIP и открыть GitHub", "Prepare ZIP and open GitHub");
+                            primary: true;
+                            clicked => { root.report-copy-status = ""; root.feedback(FeedbackAction.report); }
+                        }
+                    }
+                }
+            }
+
+            if root.presented == DialogKind.notes: Rectangle {
+                width: min(Theme.replay-width, root.width - Theme.dialog-span);
+                height: min(Theme.mods-height, root.height - Theme.dialog-span);
+                background: Theme.panel;
+                border-width: Theme.stroke;
+                border-radius: Theme.dialog-radius;
+                border-color: Theme.panel-outline;
+                VerticalBox {
+                    padding: Theme.dialog-padding;
+                    spacing: Theme.gap;
+                    Text { text: Locale.text("ЧТО НОВОГО", "WHAT’S NEW") + " · " + root.app-version;
+                        color: Theme.gold; font-size: Theme.label-size; letter-spacing: Theme.label-spacing; }
+                    notes := ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        content-height: body.preferred-height;
+                        body := Text {
+                            y: 0px;
+                            width: notes.width - Theme.notice-scroll-gap;
+                            text: root.release-notes(Locale.english);
+                            wrap: word-wrap;
+                            color: Theme.text;
+                        }
+                    }
+                    HorizontalBox {
+                        padding: 0;
+                        Rectangle { horizontal-stretch: 1; }
+                        DialogButton { init => { self.focus(); } text: Locale.text("Закрыть", "Close"); primary: true; clicked => { root.reading-notes = false; } }
+                    }
+                }
+            }
+
+        }
+        // Outside ModalLayer so neither its scrim nor its fade affects this notice.
+        if root.has-toast || root.decision: front := FloatingNotice {
+            width: root.floating-width;
+            x: parent.width - self.width - Theme.outer-gap;
+            y: parent.height - root.notice-rise(self.height);
+            in-dialog: true;
+            message: root.decision ? root.question-title : root.alert-text;
+            kind: root.decision ? NoticeKind.info : root.alert-kind;
+            dismissed => { if root.decision { root.defer-question(); } else { root.hide-toast(); } }
+            Timer {
+                running: root.auto-dismiss && !root.has-action && !front.engaged;
+                interval: Theme.notice-tick;
+                triggered => { root.advance-notice(); }
+            }
+        }
+
+    }
+
+    Rectangle {
+        VerticalBox {
+        padding: Theme.outer-gap;
+        padding-left: Theme.profile-inset;
+        padding-right: Theme.profile-inset;
+        // The zero-height history footer still reserves one layout gap.
+        padding-bottom: root.section == Section.about ? Theme.outer-gap - Theme.gap : Theme.outer-gap;
+        spacing: Theme.gap;
+
+        // header
+        HorizontalBox {
+            padding: 0;
+            spacing: Theme.gap;
+            MenuItem {
+                text: Locale.text("Игра", "Game");
+                selected: root.section == Section.game;
+                accessible-description: self.selected ? Locale.text("Текущий раздел", "Current section") : "";
+                activate => { root.navigate(Section.game); }
+            }
+            MenuItem {
+                text: Locale.text("Профиль", "Profile");
+                selected: root.section == Section.profile;
+                accessible-description: self.selected ? Locale.text("Текущий раздел", "Current section") : "";
+                activate => { root.navigate(Section.profile); }
+            }
+            MenuItem {
+                text: Locale.text("История матчей", "Match History");
+                selected: root.section == Section.archive;
+                accessible-description: self.selected ? Locale.text("Текущий раздел", "Current section") : "";
+                activate => { root.navigate(Section.archive); }
+            }
+            MenuItem {
+                text: Locale.text("Настройки", "Settings");
+                selected: root.section == Section.settings;
+                accessible-description: self.selected ? Locale.text("Текущий раздел", "Current section") : "";
+                activate => { root.navigate(Section.settings); }
+            }
+            MenuItem {
+                text: root.about-pending ? Locale.text("О программе…", "About…") : Locale.text("О программе", "About");
+                selected: root.section == Section.about;
+                accessible-description: self.selected ? Locale.text("Текущий раздел", "Current section") : "";
+                activate => { root.navigate(Section.about); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.section != Section.game: LaunchControl {
+                width: Theme.header-play-width;
+                height: Theme.control-height;
+                label: root.launch-label;
+                available: root.can-launch;
+                waiting: root.preparing && root.slow-start;
+                activate => { root.launch(); }
+            }
+            account-switcher := AccountButton {
+                min-width: Theme.header-profile-min;
+                preferred-width: Theme.home-action;
+                max-width: Theme.home-action;
+                height: Theme.control-height;
+                data: root.profile-data; art:root.art;
+                cycle(n)=>{ root.cycle-profile(n); }
+                profile=>{ root.choose-profile-tab(0);root.navigate(Section.profile); }
+            }
+        }
+
+        rule := Rectangle { height: Theme.stroke; background: Theme.masthead-rule; }
+
+        if root.section == Section.game: home := ProfileHome {
+            backdrop: root.backdrop;
+            dark: root.dark-backdrop;
+            keyboard-nav: root.keyboard-nav;
+            data:root.profile-data; art:root.art;
+            profile=>{ root.choose-profile-tab(0);root.navigate(Section.profile); }
+            fighters(i)=>{ root.featured-fighter(i); }
+            archive=>{ root.navigate(Section.archive); }
+            recent(index)=>{root.recent-match(index);}
+            if home.count>0 && root.profile-rows.length>0 && !root.trend.loading: MatchList {
+                x:0px;y:home.height - self.height;width:home.width;height:home.visible-rows*Theme.row-height;
+                headings:false; rows:root.profile-rows;art:root.art;selected:root.preview-at;
+                ready:root.ready-to-watch;busy:root.watching || root.edit-busy;
+                playing-key:root.playing-key;pending-key:root.pending-key;
+                enabled:root.can-open;
+                select(i)=>{root.preview-at=i;}
+                watch(i)=>{root.profile-action(i,0);}
+                favorite(i)=>{root.profile-action(i,1);}
+                remove(i)=>{root.profile-action(i,2);}
+                restore(i)=>{root.profile-action(i,3);}
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: root.profile-data.position > 0 ? Theme.outer-gap : Theme.section-gap;
+                width: root.profile-data.position > 0 ? min(home.width * 0.30,home.width - home.left-width - Theme.section-gap * 2) : min(Theme.home-logo-width,root.game-mark-width,home.width);
+                x: root.branded && root.profile-data.position>0 && root.profile-data.top.length>0 ? home.width*0.804 - self.width/2 : home.left-width + (home.width - home.left-width - self.width) / 2;
+                height: home.top-height; y:0px;
+                if root.branded: Rectangle {
+                    height: min(root.profile-data.position>0 ? Theme.home-mark : Theme.game-dragon, root.height / 4, parent.height * 0.43);
+                    Image {
+                        source: root.scale-mark(root.dragon, round(self.width / 1phx));
+                        width: parent.height;
+                        height: self.width;
+                        image-fit: contain;
+                    }
+                }
+                if root.branded: Image {
+                    source: root.scale-mark(root.wordmark, round(self.width / 1phx));
+                    width: parent.width;
+                    height: min(Theme.game-wordmark, parent.width * 0.11);
+                    image-fit: contain;
+                    accessible-label: "Mortal Kombat X";
+                }
+                if !root.branded: Text {
+                    text: "MORTAL KOMBAT X";
+                    font-size: root.profile-data.position>0 ? Theme.recent-title-size : min(Theme.game-title, parent.width / 10.5);
+                    font-weight: Theme.semibold;
+                    letter-spacing: Theme.brand-spacing;
+                    horizontal-alignment: center;
+                    color: Theme.text;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    LaunchControl {
+                        changed focused => { home.launch-focus = self.focused; }
+                        width: min(Theme.home-action, parent.width);
+                        height: root.height < Theme.home-short ? Theme.control-height : Theme.home-play-height;
+                        label: root.launch-label;
+                        available: root.can-launch;
+                        waiting: root.preparing && root.slow-start;
+                        activate => { root.launch(); }
+                    }
+                }
+            }
+        }
+        if root.section == Section.profile: Rectangle {
+            vertical-stretch:1;
+            profile-body := VerticalLayout {
+            x:0px;y:0px;width:parent.width;height:parent.height;
+            property <bool> compact:root.height<Theme.profile-short;
+            spacing:self.compact ? Theme.tight-gap : Theme.column-gap;
+            ProfilePage {
+                backdrop:root.profile-scenery;
+                height:root.profile-data.position==0 ? parent.height : profile-body.compact ? Theme.profile-bar-small : Theme.profile-bar;
+                data:root.profile-data;art:root.art;
+                picker=>{account-switcher.open-profile();}
+                game=>{root.navigate(Section.game);}
+                fighters(i)=>{root.featured-fighter(i);}
+            }
+            if root.profile-data.position>0: ProfileNav {
+                compact:profile-body.compact;stamp:root.profile-data.mkx-note;
+                editing <=> root.date-editor;account:root.profile-data.position; lifetime:root.profile-tab==1 && root.roster.source==4;
+                tab:root.profile-tab;online:root.mkx-source && !root.duel-open;series:root.trend;mode <=> root.profile-mode;
+                choose(i)=>{root.choose-profile-tab(i);}
+                period(i,a,b)=>{root.matrix-row=0;root.matrix-col=0;root.matrix-top=0;root.trend-key=-1;root.preview-at=-1;root.select-period(i,a,b);}
+            }
+            if root.date-editor: Rectangle {
+                vertical-stretch:1;
+                Status {text:Locale.text("Укажите обе даты и нажмите «Применить»","Enter both dates and select Apply"); horizontal-alignment:center;}
+            }
+            if root.profile-data.position>0 && !root.date-editor && root.profile-tab==4: MatrixPage {
+                series:root.trend; nested:root.duel.nested; data:root.duel.grid; art:root.art; note:root.duel.note;
+                cursor-row <=> root.matrix-row; cursor-col <=> root.matrix-col; first <=> root.matrix-top;
+                back=>{root.close-duel();}
+                change(k)=>{root.duel-change(k,"");}
+            }
+            if !root.date-editor && root.profile-data.position>0 && root.profile-tab==3: DuelPage {
+                series:root.trend; data:root.duel; art:root.art;
+                back=>{root.close-duel();}
+                change(k,s)=>{if (k<1 || k>3) && (k<11 || k>16) {root.preview-at=-1;}root.duel-change(k,s);}
+                drill=>{root.recent-match(250);}
+                if root.duel.available: MatchList {
+                        show-range:true;
+                        rows:root.profile-rows;art:root.art;selected:root.preview-at;
+                        ready:root.ready-to-watch;busy:root.watching || root.edit-busy;
+                        playing-key:root.playing-key;pending-key:root.pending-key;
+                        enabled:root.can-open && !root.trend.loading && root.duel.field==0;
+                        select(i)=>{root.preview-at=i;}
+                        watch(i)=>{root.profile-action(i,0);}
+                        favorite(i)=>{root.profile-action(i,1);}
+                        remove(i)=>{root.profile-action(i,2);}
+                        restore(i)=>{root.profile-action(i,3);}
+                    }
+            }
+            if !root.date-editor && root.profile-data.position>0 && root.profile-tab==5: SetsPage {
+                compact:profile-body.compact;series:root.trend;drill=>{root.recent-match(251);}
+                if root.profile-rows.length>0: MatchList {
+                        show-range:true;
+                        rows:root.profile-rows;art:root.art;selected:root.preview-at;
+                        ready:root.ready-to-watch;busy:root.watching || root.edit-busy;
+                        playing-key:root.playing-key;pending-key:root.pending-key;
+                        enabled:root.can-open && !root.trend.loading;
+                        select(i)=>{root.preview-at=i;}
+                        watch(i)=>{root.profile-action(i,0);}
+                        favorite(i)=>{root.profile-action(i,1);}
+                        remove(i)=>{root.profile-action(i,2);}
+                        restore(i)=>{root.profile-action(i,3);}
+                    }
+            }
+            if !root.date-editor && root.profile-data.position>0 && root.profile-tab==0: TrendPage {
+                game=>{root.navigate(Section.game);}
+                matchup(i)=>{root.duel-open=true;root.duel-change(90+i,"");}
+                series:root.trend;data:root.profile-data;art:root.art;rate <=> root.trend-rate;last <=> root.trend-key;
+                drill(k)=>{root.recent-match(k+10);}
+            }
+            if !root.date-editor && root.profile-data.position>0 && root.profile-tab>=6: GameStats {
+                height:root.boards ? (profile-body.compact ? Theme.boards-short : Theme.boards-height) : profile-body.compact ? Theme.overview-strip-small : Theme.overview-strip;
+                data:root.profile-data;mode:root.profile-mode;boards:root.boards;
+            }
+            if !root.date-editor && root.profile-tab==7: Rectangle {vertical-stretch:1;}
+            if !root.date-editor && root.profile-data.position>0 && (root.profile-tab==1 || root.profile-tab==2 || root.profile-tab==6): RosterPage {
+                matchup(i)=>{root.open-duel(i);}
+                cursor <=> root.roster-cursor;suggesting <=> root.rival-suggesting;
+                highlight:root.usage-portrait;table:root.roster; search <=> root.opponent-search; art:root.art; series:root.trend; nick:root.profile-data.name; last <=> root.roster-last;
+                change(k,v)=>{if k==0 {root.usage-portrait=0;}root.roster-change(k,v);}
+                back=>{if root.roster.against {root.roster-change(5,0);} else {root.choose-profile-tab(0);}}
+                drill(k)=>{root.recent-match(k+10);}
+            }
+        }
+        }
+        if root.section == Section.about: page := AboutPage {
+            vertical-stretch: 1;
+            compact: root.height <= Theme.about-compact-height || root.width <= Theme.about-compact-width;
+            centered: !root.game-found || root.about-failed;
+            sky: root.about-sky;
+            color-sky: root.about-color;
+            layout: self.centered ? AboutLayout.moon : root.about-sky.width > 0 ? root.about-layout : root.preferred-layout();
+            identity: root.about-identity;
+            mark: self.use-dragon ? root.scale-mark(root.dragon, round(self.mark-width / 1phx)) : root.dragon;
+            watermark: root.emblem;
+            version: root.app-version;
+            format: root.format-version;
+            license: root.app-license;
+            bug => { root.feedback(FeedbackAction.bug); }
+            idea => { root.feedback(FeedbackAction.idea); }
+        }
+
+        if root.section == Section.settings: HorizontalLayout {
+            spacing: Theme.option-gap;
+            for title[i] in [Locale.text("Игра", "Game"),Locale.text("Управление", "Controls"),Locale.text("История матчей", "Match History"),Locale.text("Приложение", "Application")]: Button {
+                text: title;
+                selected: root.settings-tab == i;
+                clicked => {root.settings-tab = i;}
+            }
+        }
+        if root.section == Section.settings: settings := ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            content-height: groups.height;
+            property <int> tab: root.settings-tab;
+            changed tab => { self.content-y = 0px; }
+            groups := VerticalLayout {
+                width: min(Theme.settings-limit, settings.visible-width - 2 * Theme.outer-gap);
+                x: (settings.visible-width - self.width) / 2;
+                y: 0px;
+                height: self.preferred-height;
+                property <length> row-height: clamp(Theme.compact-setting-height + (root.height - Theme.settings-compact-threshold) / 7, Theme.compact-setting-height, Theme.setting-height);
+                spacing: row-height < Theme.setting-height ? Theme.small-gap : Theme.outer-gap;
+                if root.settings-tab == 0: SettingsGroup {
+                    title: Locale.text("ИГРА", "GAME");
+                    Setting {
+                        row-height: groups.row-height;
+                        label: !root.game-found && root.session-owner ? Locale.text("Папка игры не найдена", "Game folder not found")
+                            : root.game-found && root.asset-dir == "" ? root.game-status : "Mortal Kombat X";
+                        description: root.game-path == "" ? Locale.text("Выберите папку игры или Binaries\\Retail с MK10.exe.", "Select the game folder or Binaries\\Retail containing MK10.exe.") : root.game-path;
+                        SettingButton {
+                            text: Locale.text("Папка игры…", "Game folder…");
+                            enabled: root.can-choose-folder;
+                            clicked => { root.choose-game-dir(); }
+                        }
+                        SettingButton {
+                            text: Locale.text("Найти автоматически", "Detect automatically");
+                            enabled: root.can-choose-folder;
+                            clicked => { root.find-game(); }
+                        }
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Связь с игрой", "Game integration");
+                        highlight: !root.ready-to-watch;
+                        warning: !root.ready-to-watch;
+                        description: root.game-found && root.asset-dir == "" ? Locale.text("Для этой версии недоступны автозапись, просмотр и оверлей. Записи можно открыть вручную.", "Auto-recording, playback and overlay are unavailable for this version. You can still browse recordings.")
+                            : !root.game-found && root.session-owner ? Locale.text("Без игры можно открыть запись и посмотреть сведения о матче. Для воспроизведения нужна игра.", "You can open a recording and view match details without the game. Playback requires the game.")
+                            : !root.can-record ? Locale.text("Автозапись недоступна в этом окне.", "Auto-recording is unavailable in this window.")
+                            : root.game-running && root.plugin-error != "" ? root.plugin-error
+                            : !root.plugin-active && root.binding-error != "" ? root.binding-error
+                            : !root.connected && !root.plugin-active ? Locale.text("Для просмотра записей, автозаписи и оверлея нажмите «Настроить связь». Если загрузчика нет, лаунчер установит его в папку игры.", "Select Set up for playback, auto-recording and the overlay. If needed, the launcher installs the loader in the game folder.")
+                            : root.game-running && !root.plugin-active ? root.unavailable
+                            : root.plugin-active ? Locale.text("Игра на связи. Просмотр записей доступен.", "Game connected. Playback is available.")
+                            : Locale.text("Связь настроена. Оставьте лаунчер открытым при запуске игры через Steam.", "Ready. Keep the launcher open when starting the game through Steam.");
+                        SettingButton {
+                            text: root.connected ? Locale.text("Отключить связь", "Disconnect") : Locale.text("Настроить связь", "Set up");
+                            enabled: root.game-found && !root.game-running && !root.game-starting && root.session-owner && (root.can-record || root.connected) && (!root.mods-suspended || !root.connected);
+                            clicked => { root.toggle-plugin(false); }
+                        }
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        full-width: true;
+                        label: Locale.text("60 FPS в меню и роликах", "60 FPS in menus and cinematics");
+                        description: Locale.text("Для сцен на движке игры. Изменение вступит в силу при следующем запуске игры.", "For in-engine scenes. Changes take effect next time the game starts.");
+                        toggle: true;
+                        available: !root.switching;
+                        active: root.smooth;
+                        change(on) => { root.set-smooth(on); }
+                    }
+                }
+                if root.settings-tab == 1: SettingsGroup {
+                    title: Locale.text("УПРАВЛЕНИЕ", "CONTROLS");
+                    if root.overlay-available: Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Оверлей в игре", "In-game overlay");
+                        toggle: true;
+                        available: !root.switching;
+                        active: root.overlay-enabled;
+                        change(on) => { root.configure-overlay(on, root.overlay-digit); }
+                        description: !root.ready-to-watch ? root.unavailable : Locale.text("Нажмите сочетание клавиш или RS/R3. В бою доступен только просмотр.", "Use the shortcut or press RS/R3. Read only during fights.");
+                        ComboBox {
+                            width: Theme.action-width;
+                            enabled: !root.switching;
+                            model: ["Ctrl + 0", "Ctrl + 1", "Ctrl + 2", "Ctrl + 3", "Ctrl + 4", "Ctrl + 5", "Ctrl + 6", "Ctrl + 7", "Ctrl + 8", "Ctrl + 9"];
+                            current-index: root.overlay-digit;
+                            in property <int> saved-digit: root.overlay-digit;
+                            changed saved-digit => { self.current-index = self.saved-digit; }
+                            selected(value) => {
+                                root.configure-overlay(root.overlay-enabled, self.current-index);
+                                self.current-index = root.overlay-digit;
+                            }
+                        }
+                        SettingButton {
+                            text: Locale.text("Вернуть Ctrl + 1", "Reset to Ctrl + 1");
+                            enabled: !root.switching && root.overlay-digit != 1;
+                            clicked => { root.configure-overlay(root.overlay-enabled, 1); }
+                        }
+                    }
+                    if root.overlay-available: Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Справка по клавишам", "Shortcut help");
+                        description: Locale.text("В меню, повторах и офлайн-тренировке. Требуется встроенный оверлей.", "In menus, replays and offline practice. Requires the in-game overlay.");
+                        FunctionKey {
+                            owners: root.key-owners;
+                            number: root.help-key;
+                            width: Theme.action-width;
+                            option-label: Locale.text("Справка", "Help");
+                            enabled: !root.switching && root.overlay-enabled;
+                            selected(value) => { root.bind-key(false, 5, self.current-index + 1); }
+                        }
+                    }
+                    Setting {
+                        label: Locale.text("Клавиши просмотра", "Replay controls");
+                        description: Locale.text("Скорость можно менять и в тренировке. Если выбрать занятую клавишу, действия обменяются клавишами.", "Speed also works in practice. Choosing an assigned key swaps the shortcuts.");
+                        Rectangle { width: Theme.action-width; }
+                        SettingButton {
+                            icon: @image-url("../../crates/ui/reset.svg");
+                            text: Locale.text("Сбросить 5 клавиш", "Reset 5 keys");
+                            enabled: !root.switching && (root.slower != 5 || root.normal != 6 || root.faster != 7 || root.pause-key != 8 || root.step-key != 9);
+                            clicked => { root.bind-key(false, -1, 0); }
+                        }
+                    }
+                    keys := HorizontalLayout {
+                        spacing: Theme.option-gap;
+                        padding-top: Theme.hint-gap;
+                        padding-bottom: Theme.small-gap;
+                        for binding[i] in [
+                            { key: root.slower, name: Locale.text("Медленнее", "Slower") },
+                            { key: root.normal, name: Locale.text("Скорость ×1", "Normal speed") },
+                            { key: root.faster, name: Locale.text("Быстрее", "Faster") },
+                            { key: root.pause-key, name: Locale.text("Пауза", "Pause") },
+                            { key: root.step-key, name: Locale.text("Один кадр", "One frame") }
+                        ]: VerticalLayout {
+                            width: (keys.width - 4 * Theme.option-gap) / 5;
+                            spacing: Theme.tight-gap;
+                            Text {
+                                text: binding.name;
+                                color: Theme.text;
+                                font-weight: Theme.semibold;
+                            }
+                            FunctionKey {
+                                width: parent.width;
+                                height: Theme.setting-control;
+                                owners: root.key-owners;
+                                number: binding.key;
+                                option-label: binding.name;
+                                enabled: !root.switching;
+                                selected(value) => { root.bind-key(false, i, self.current-index + 1); }
+                            }
+                        }
+                    }
+                    Setting {
+                        label: Locale.text("Фреймдата", "Frame data");
+                        description: Locale.text("В повторе с информацией и в офлайн-тренировке. Занятые сочетания меняются местами.", "In replays with info enabled and in offline practice. Assigned shortcuts swap places.");
+                        Rectangle { width: Theme.action-width; }
+                        SettingButton {
+                            icon: @image-url("../../crates/ui/reset.svg");
+                            text: Locale.text("Сбросить 4 сочетания", "Reset 4 shortcuts");
+                            enabled: !root.switching && root.hud-keys-custom;
+                            clicked => { root.bind-key(true, -1, 0); }
+                        }
+                    }
+                    for binding[i] in [
+                        { key: root.live-key, name: root.hud-owners[root.live-key - 1], hint: root.live-hint },
+                        { key: root.final-key, name: root.hud-owners[root.final-key - 1], hint: root.final-hint },
+                        { key: root.table-key, name: root.hud-owners[root.table-key - 1], hint: root.table-hint },
+                        { key: root.backdrop-key, name: root.hud-owners[root.backdrop-key - 1], hint: root.backdrop-hint }
+                    ]: Setting {
+                        row-height: groups.row-height;
+                        label: binding.name;
+                        description: binding.hint;
+                        Rectangle { width: Theme.action-width; }
+                        FunctionKey {
+                            ctrl: true;
+                            owners: root.hud-owners;
+                            width: Theme.action-width;
+                            number: binding.key;
+                            option-label: binding.name;
+                            enabled: !root.switching;
+                            selected(value) => { root.bind-key(true, i, self.current-index + 1); }
+                        }
+                    }
+                }
+                if root.settings-tab == 2: SettingsGroup {
+                    title: Locale.text("ИСТОРИЯ МАТЧЕЙ", "MATCH HISTORY");
+                    Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Сохранение повторов", "Save replays");
+                        description: Locale.text("При подключённой игре лаунчер ведёт историю матчей даже без файлов повторов.", "When connected, the launcher keeps match history even if saving is off.");
+                        SettingButton {
+                            width: Theme.half-action;
+                            text: Locale.text("Выкл.", "Off");
+                            enabled: root.can-record;
+                            selected: !root.recording;
+                            clicked => { root.set-recording(0); }
+                        }
+                        SettingButton {
+                            width: Theme.half-action;
+                            text: Locale.text("Все", "All");
+                            enabled: root.can-record;
+                            selected: root.record-all;
+                            clicked => { if !root.record-all { root.set-recording(1); } }
+                        }
+                        SettingButton {
+                            width: Theme.action-width;
+                            text: Locale.text("Только онлайн", "Online only");
+                            enabled: root.can-record;
+                            selected: root.record-online;
+                            clicked => { if !root.record-online { root.set-recording(2); } }
+                        }
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Хранилище записей", "Recording storage");
+                        description: root.archive-dir;
+                        SettingButton {
+                            text: Locale.text("Сменить папку…", "Change folder…");
+                            enabled: root.session-owner && !root.importing && root.can-open;
+                            clicked => { self.focus(); root.choose-archive-dir(); }
+                        }
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        label: root.association-label;
+                        toggle: true;
+                        active: root.associated;
+                        available: root.association-available;
+                        change(on) => { root.toggle-association(on); }
+                        full-width: true;
+                        description: root.association-hint;
+                    }
+                    Setting {
+                        label: Locale.text("Импорт записей", "Import recordings");
+                        description: root.recent-summary;
+                        SettingButton {
+                            text: root.recent-action;
+                            accessible-description: root.recent-count <= 0 ? root.recent-hint : Locale.text("Скопировать последние матчи всех аккаунтов Steam на этом компьютере.", "Copy recent matches from all Steam accounts on this PC.");
+                            enabled: root.recent-enabled;
+                            clicked => { root.recent-command(); }
+                        }
+                        SettingButton {
+                            text: Locale.text("Обновление списка…", "List refresh…");
+                            selected: root.maintenance;
+                            clicked => {root.maintenance = !root.maintenance;}
+                        }
+                    }
+                    if root.maintenance: Setting {
+                        label: Locale.text("Список записей","Recordings list");
+                        description: Locale.text("Лаунчер заново составит список по файлам в папке записей. Сами файлы не изменятся.", "The launcher rebuilds the list from the recordings folder. Your files stay unchanged.");
+                        SettingButton {
+                            text: Locale.text("Обновить список", "Refresh list");
+                            clicked => { root.rebuild-archive(); }
+                        }
+                    }
+                }
+                if root.settings-tab == 3: SettingsGroup {
+                    title: Locale.text("ОБНОВЛЕНИЯ ЛАУНЧЕРА","LAUNCHER UPDATES");
+                    Setting {
+                        label: Locale.text("Режим обновлений","Update mode");
+                        description: root.updates-readonly ? root.temporary-update-hint
+                            : !root.updates-confirmed ? Locale.text("До выбора режима запросов к GitHub нет.", "No requests to GitHub until you choose a mode.")
+                            : root.update-mode == 2 ? Locale.text("Без запросов к GitHub.","No requests to GitHub.")
+                            : root.update-mode == 1 ? Locale.text("Только проверка версий на GitHub.","Check GitHub without downloading files.")
+                            : Locale.text("Установка перед игрой или при перезапуске лаунчера.","Install before playing or when restarting the launcher.");
+                        for choice[i] in root.update-choices: SettingButton {
+                            width: (Theme.action-span - 2 * Theme.option-gap) / 3;
+                            text: choice;
+                            enabled: root.update-editable && (!root.updates-readonly || i != 0);
+                            selected: root.updates-confirmed && root.update-mode == i;
+                            clicked => {root.choose-updates(i, root.update-beta);}
+                        }
+                    }
+                    Setting {
+                        label: Locale.text("Бета-версии","Beta releases");
+                        description: Locale.text("Включать предварительные версии в проверку.","Include pre-release versions in checks.");
+                        toggle: true;
+                        full-width: true;
+                        available: root.update-editable && root.updates-confirmed && root.update-mode != 2;
+                        active: root.update-beta;
+                        change(on) => {root.choose-updates(root.update-mode,on);}
+                    }
+                    Setting {
+                        label: Locale.text("Последняя проверка","Last check");
+                        description: root.update-hint + (root.update-save-failed ? Locale.text(" · Не сохранено"," · Not saved") : "");
+                        SettingButton {
+                            text: Locale.text("Проверить сейчас","Check now");
+                            enabled: root.update-editable && root.updates-confirmed && root.update-mode != 2 && !root.game-running && !root.game-starting;
+                            clicked => {root.check-updates(true);}
+                        }
+                        SettingButton {
+                            text: root.release-ready ? Locale.text("Открыть релиз","View release") : Locale.text("Что нового", "What’s new");
+                            enabled: root.release-ready || root.can-open;
+                            clicked => {
+                                if root.release-ready { root.open-release(); }
+                                else {
+                                    self.focus();
+                                    root.reading-notes = true;
+                                }
+                            }
+                        }
+                    }
+                    if root.release-ready && root.package-status != 0 && !root.checking-updates: Setting {
+                        label: Locale.text("Файлы обновления","Update files");
+                        description: root.package-hint;
+                        full-width: true;
+                    }
+                }
+                if root.settings-tab == 3: SettingsGroup {
+                    title: Locale.text("ПРИЛОЖЕНИЕ", "APPLICATION");
+                    Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Язык интерфейса", "Interface language");
+                        description: Locale.text("Системный язык определяется по настройкам Windows.", "System uses the Windows display language.");
+                        SettingButton {
+                            width: Theme.half-action;
+                            text: "Русский";
+                            selected: root.language == 1;
+                            enabled: !root.switching && !root.importing;
+                            clicked => { root.choose-language(1); }
+                        }
+                        SettingButton {
+                            width: Theme.half-action;
+                            text: "English";
+                            selected: root.language == 2;
+                            enabled: !root.switching && !root.importing;
+                            clicked => { root.choose-language(2); }
+                        }
+                        SettingButton {
+                            text: Locale.text("Системный", "System");
+                            selected: root.language == 0;
+                            enabled: !root.switching && !root.importing;
+                            clicked => { root.choose-language(0); }
+                        }
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        label: root.startup-hint != "" ? root.startup-hint : Locale.text("Запускать с Windows в трее", "Start in tray with Windows");
+                        toggle: true;
+                        active: root.startup-enabled;
+                        available: root.startup-available;
+                        change(on) => { root.toggle-startup(on); }
+                        description: Locale.text("При входе в систему лаунчер появится в трее. Игра не запустится.", "The launcher opens in the system tray at sign-in. The game stays closed.");
+                        full-width: true;
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Аппаратное ускорение", "Hardware acceleration");
+                        description: root.gpu-enabled != root.gpu-at-start
+                            ? Locale.text("Чтобы применить настройку, выйдите из лаунчера через трей и запустите его снова.", "To apply this setting, exit the launcher from the system tray and reopen it.")
+                            : Locale.text("Использовать видеокарту для отрисовки окна лаунчера. Изменение вступит в силу после перезапуска.", "Use the GPU to draw the launcher window. Changes take effect after restart.");
+                        toggle: true;
+                        full-width: true;
+                        available: root.gpu-available && !root.switching && !root.importing;
+                        active: root.gpu-enabled;
+                        change(on) => { root.set-gpu(on); }
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Подсветка фона на главной", "Home background lighting");
+                        description: !root.can-light
+                            ? (!root.gpu-enabled && root.hardware-window
+                                ? Locale.text("Для подсветки включите аппаратное ускорение.", "To use lighting, turn on hardware acceleration.")
+                                : !root.gpu-enabled
+                                ? Locale.text("Для подсветки включите аппаратное ускорение и перезапустите MKX Hub.", "To use lighting, turn on hardware acceleration and restart MKX Hub.")
+                                : !root.gpu-at-start
+                                ? Locale.text("Подсветка станет доступна после перезапуска MKX Hub.", "Lighting will be available after you restart MKX Hub.")
+                                : Locale.text("Сейчас окно использует программную отрисовку. Для подсветки нужно аппаратное ускорение.", "The window is using software rendering. Lighting requires GPU acceleration."))
+                            : !root.home-light
+                            ? Locale.text("Фон вкладки «Игра» остаётся тёмным в лаунчере и оверлее.", "The Game background stays dark in the launcher and overlay.")
+                            : !root.animations
+                            ? Locale.text("Анимации отключены. Фон вкладки «Игра» всегда светлый в лаунчере и оверлее.", "Animations are off. The Game background stays bright in the launcher and overlay.")
+                            : Locale.text("В лаунчере и оверлее фон вкладки «Игра» светлеет при наведении или фокусе.", "In the launcher and overlay, the Game background brightens on hover or focus.");
+                        toggle: true;
+                        full-width: true;
+                        active: root.home-light;
+                        available: root.can-light && !root.switching && !root.importing;
+                        change(on) => { root.set-home-light(on); }
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Анимации интерфейса","Interface animations");
+                        description: Locale.text("Переходы между вкладками и движение уведомлений в лаунчере и оверлее.", "Tab transitions and notification motion in the launcher and overlay.");
+                        toggle: true;
+                        active: root.animations;
+                        change(on) => {root.set-animations(on);}
+                        full-width: true;
+                    }
+                    Setting {
+                        label: Locale.text("Минидамп для следующего запуска игры", "Minidump for the next game session");
+                        description: Locale.text("При сбое модуля в папке отчётов сохранится файл .dmp. Он может содержать личные данные и не войдёт в ZIP.", "If the module crashes, a .dmp file is saved in the reports folder. It may contain personal data and is excluded from the ZIP.");
+                        full-width: true;
+                        toggle: true;
+                        active: root.local-dump;
+                        available: root.local-dump || (root.can-record && root.connected && !root.game-running && !root.game-starting && root.binding-error == "");
+                        change(on) => { root.allow-dump(on); }
+                    }
+                    Setting {
+                        label: Locale.text("Диагностика", "Diagnostics");
+                        description: Locale.text("Журналы лаунчера и игрового модуля.", "Launcher and game module logs.");
+                        SettingButton {
+                            text: Locale.text("Открыть папку логов", "Open logs folder");
+                            clicked => { root.open-logs(); }
+                        }
+                    }
+                    Setting {
+                        label: Locale.text("Отчёты об ошибках", "Error reports");
+                        description: root.report-text == "" ? Locale.text("Пока нет отчётов.", "No reports yet.") : Locale.text("Хранятся на этом компьютере.", "Stored on this PC.");
+                        SettingButton {
+                            text: Locale.text("Посмотреть отчёт", "View report");
+                            enabled: root.report-text != "" && root.can-open;
+                            clicked => {
+                                self.focus();
+                                root.reviewing = true;
+                            }
+                        }
+                        SettingButton {
+                            text: Locale.text("Папка отчётов", "Reports folder");
+                            clicked => { root.report-folder(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.section == Section.archive: archive-page := Rectangle {
+            property <bool> can-summarize: root.archive-score.played != "" && (root.recent-caption == "" || root.from-trend);
+            property <bool> summary: self.can-summarize && root.history-summary;
+            property <bool> compact: root.width < Theme.compact-list;
+            property <bool> picking;
+            property <bool> until;
+            property <length> anchor;
+            property <MonthPage> month;
+            function open-calendar(end: bool, offset: length) {
+                root.suggesting = false;
+                self.until = end;
+                self.anchor = offset;
+                self.month = root.calendar-page(end ? root.until-date : root.from-date, end ? root.from-date : root.until-date, 0, 0);
+                self.picking = true;
+            }
+            vertical-stretch: 1;
+            VerticalLayout {
+                x:0px; y:0px; width:parent.width; height:parent.height;
+                spacing: Theme.gap;
+                if root.recent-caption != "" || archive-page.can-summarize: HorizontalLayout {
+                    spacing:Theme.gap; height:Theme.control-height;
+                    if root.recent-caption != "": Button {
+                        width:Theme.history-nav;
+                        text:root.from-trend ? Locale.text("‹ К статистике","‹ Back to stats") : Locale.text("‹ К результатам","‹ Back to results");
+                        clicked=>{root.navigate(root.from-trend ? Section.profile : Section.game);}
+                    }
+                    if archive-page.can-summarize: Status {
+                        text:(root.from-trend && archive-page.compact ? Locale.text("Матчи","Matches") : Locale.text("История матчей","Match history")) + (root.from-trend ? " · "+root.archive-score.played : "");
+                        font-weight:Theme.semibold; font-size:Theme.body-size;color:Theme.text;
+                        horizontal-stretch:0;
+                    }
+                    Status {
+                        text:root.recent-caption != "" ? root.recent-caption : archive-page.summary
+                            ? Locale.text("Личные онлайн-матчи","Your online matches") : "";
+                        horizontal-stretch:1; horizontal-alignment:archive-page.can-summarize ? right : left;
+                        color:archive-page.can-summarize ? Theme.secondary : Theme.text;
+                        overflow:elide;
+                    }
+                    if root.recent-caption != "": Button {
+                        width:Theme.history-toggle; text:Locale.text("Вся история","Full history");
+                        clicked=>{root.navigate(Section.archive);}
+                    }
+                    if archive-page.can-summarize: HorizontalLayout {
+                        spacing:0px;
+                        for choice[i] in [Locale.text("Фильтры","Filters"),Locale.text("Сводка","Summary")]: Button {
+                            width:Theme.history-toggle; text:choice; focus-gap:0px;
+                            selected:archive-page.summary==(i==1);
+                            accessible-checkable:true;
+                            accessible-checked:self.selected;
+                            accessible-description:i==0 ? Locale.text("Уточнить выборку матчей","Filter the current matches")
+                                : Locale.text("Личные сетевые матчи по текущим фильтрам","Your online matches matching the current filters");
+                            enabled:i==0 || root.filter-error=="";
+                            clicked=>{
+                                root.suggesting=false;
+                                root.history-summary=i==1;
+                                self.focus();
+                            }
+                        }
+                    }
+                }
+                filter-strip := Rectangle {
+                    visible:root.recent-caption == "" || root.from-trend;
+                    height:!self.visible ? 0px : archive-page.can-summarize && !root.extra-filters ? (root.height<Theme.profile-compact ? Theme.history-strip : 2*Theme.control-height + Theme.gap) : Theme.control-height;
+                    if archive-page.summary: Summary {
+                        x:0px;y:0px;width:parent.width;
+                        height:root.extra-filters ? 2 * Theme.control-height + Theme.gap : parent.height;
+                        score:root.archive-score;
+                    }
+                    filters := HorizontalBox {
+                    x:0px; y:(parent.height - self.height)/2;
+                    visible:!archive-page.summary;
+                    width:parent.width; height:Theme.control-height;
+                    padding: 0;
+                    spacing: archive-page.compact ? Theme.tight-gap : Theme.gap;
+                    if !root.from-trend: CheckBox {
+                        text: archive-page.compact ? Locale.text("Сеты","Sets") : Locale.text("Показывать сеты","Show sets");
+                        checked: root.show-sets;
+                        request(on) => {root.group-sets(on);}
+                    }
+                    CheckBox {
+                        text: Locale.text("Избранное", "Favorites");
+                        checked <=> root.favorites-only;
+                        toggled => { root.filters-changed(); }
+                    }
+                    CheckBox {
+                        text: archive-page.compact ? Locale.text("С записью","Recorded") : Locale.text("Только с записью", "Recorded only");
+                        checked <=> root.recorded-only;
+                        toggled => { root.filters-changed(); }
+                    }
+                    player-input := SearchField {
+                        placeholder-text: archive-page.compact
+                            ? Locale.text("Ник / Steam ID", "Name / Steam ID")
+                            : Locale.text("Игрок: ник или Steam ID", "Nickname or Steam ID");
+                        text <=> root.player-filter;
+                        has-results: root.rows.length > 0;
+                        showing: root.suggesting && !root.fighter-hints;
+                        count: root.hints.length;
+                        dismiss => { root.suggesting = false; }
+                        results => { matches.enter(); }
+                        choose(index) => { root.choose-hint(index); }
+                        request(edited) => { root.show-hints(false,edited); }
+                    }
+                    fighter-input := SearchField {
+                        placeholder-text: archive-page.compact
+                            ? Locale.text("Боец / вариация", "Fighter / variation")
+                            : Locale.text("Персонаж или вариация", "Character or variation");
+                        text <=> root.fighter-filter;
+                        has-results: root.rows.length > 0;
+                        showing: root.suggesting && root.fighter-hints;
+                        count: root.hints.length;
+                        dismiss => { root.suggesting = false; }
+                        results => { matches.enter(); }
+                        choose(index) => { root.choose-hint(index); }
+                        request(changed-text) => {
+                            if changed-text { root.fighter-key = ""; }
+                            root.show-hints(true,changed-text);
+                        }
+                    }
+                    Button {
+                        text: root.extra-filters ? (archive-page.compact ? Locale.text("Свернуть", "Collapse") : Locale.text("Скрыть фильтры", "Hide filters")) : root.has-extra ? Locale.text("Дата и итог •", "Date and result •") : Locale.text("Дата и итог", "Date and result");
+                        clicked => { root.extra-filters = !root.extra-filters; }
+                    }
+                    Button {
+                        text: Locale.text("Сбросить", "Reset");
+                        enabled: root.recorded-only || root.has-extra || root.player-filter != "" || root.fighter-filter != "" || root.favorites-only;
+                        clicked => { root.clear-filters(); }
+                    }
+                }
+                }
+                // Keep the table in place when switching from expanded filters.
+                if root.extra-filters && archive-page.summary: Rectangle { height:Theme.control-height; }
+                if root.extra-filters && !archive-page.summary && (root.recent-caption == "" || root.from-trend): HorizontalBox {
+                    padding: 0;
+                    spacing: Theme.gap;
+                    Status { text: Locale.text("С", "From"); vertical-alignment: center; }
+                    DateField {
+                        label: Locale.text("Календарь начала", "Select start date");
+                        text <=> root.from-date;
+                        edited => { root.filters-changed(); }
+                        open(offset) => { archive-page.open-calendar(false, offset); }
+                    }
+                    Status { text: Locale.text("по", "to"); vertical-alignment: center; }
+                    DateField {
+                        label: Locale.text("Календарь окончания", "Select end date");
+                        text <=> root.until-date;
+                        edited => { root.filters-changed(); }
+                        open(offset) => { archive-page.open-calendar(true, offset); }
+                    }
+                    ComboBox {
+                        model: root.result-choices;
+                        current-index <=> root.outcome;
+                        selected(value) => { root.filters-changed(); }
+                    }
+                    Status { text: Locale.text("Для", "For"); vertical-alignment: center; }
+                    ComboBox {
+                        model: root.perspective-choices;
+                        current-index <=> root.perspective;
+                        enabled: root.relative-result;
+                        selected(value) => { root.filters-changed(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if !root.extra-filters && root.has-extra: Status {
+                    text: (root.from-date != "" || root.until-date != "" ? (root.from-date == "" ? "…" : root.from-date) + " – " + (root.until-date == "" ? "…" : root.until-date) + "   ·   " : "") + root.result-label;
+                }
+                matches := MatchList {
+                    property <bool> other: root.recorded-only || (self.dates && root.favorites-only) || root.outcome != 0 || root.player-filter != "" || root.fighter-filter != "";
+                    property <bool> dates: root.from-date != "" || root.until-date != "";
+                    empty-text: root.from-trend && !self.filtered ? Locale.text("В этой выборке больше нет матчей.","No matches left in this selection.") : root.recent-caption != "" && !root.from-trend ? Locale.text("Матч больше не найден в истории.","Match no longer found in history.") : root.filter-error != "" || archive-page.picking || root.hidden-import ? ""
+                        : self.other ? Locale.text("Совпадений нет. Измените запрос или сбросьте фильтры.", "No matches. Change your search or clear the filters.")
+                        : root.favorites-only ? Locale.text("Добавьте матч в избранное с помощью звезды рядом с записью.", "Select the star next to a recording to add it to your favorites.")
+                        : self.dates ? Locale.text("За этот период матчей нет", "No matches in this period")
+                        : Locale.text("История матчей пока пуста", "No matches in your history yet") + "\n" + root.recent-hint;
+                    empty-hint: root.recent-caption=="" && !self.other && !self.dates && !root.favorites-only ? root.recent-scope : "";
+                    empty-action: self.other ? Locale.text("Сбросить фильтры", "Clear filters")
+                        : root.favorites-only ? Locale.text("Все записи", "All recordings")
+                        : self.dates ? Locale.text("Очистить даты","Clear dates")
+                        : root.recent-action;
+                    filtered: root.favorites-only || self.other || self.dates;
+                    can-recover: self.filtered || (root.recent-caption=="" && root.recent-enabled);
+                    empty-library => { open-recording.focus(); }
+                    recover => {
+                        if self.filtered {
+                            root.clear-filters();
+                            if root.rows.length > 0 { self.enter(); }
+                            else { open-recording.focus(); }
+                        } else { root.recent-command(); }
+                    }
+                    enabled: root.can-open && !archive-page.picking;
+                    remove(i) => { if root.can-open && !root.watching && !root.edit-busy { root.edit-record(i, false); } }
+                    favorite(i) => { if !root.edit-busy && root.can-open { root.toggle-star(i); } }
+                    ready: root.ready-to-watch;
+                    busy:root.watching || root.edit-busy;
+                    playing-key: root.playing-key; pending-key: root.pending-key;
+                    restore(i) => {if root.can-open && !self.busy {root.restore-record(i);}}
+                    rows: root.rows;
+                    art: root.art;
+                    selected: root.selected;
+                    select(i) => {
+                        root.selected = i;
+                    }
+                    watch(i) => {
+                        if root.rows[i].badge != "" {root.open-set(i);} else if root.mods-restored { root.review-mods(); } else if root.ready-to-watch { root.watch(i); } else {root.settings-tab = 0; root.navigate(Section.settings);}
+                    }
+                }
+
+                // selected match + actions
+                HorizontalBox {
+                    padding: 0;
+                    spacing: Theme.gap;
+                    open-recording := Button {
+                        text: Locale.text("Открыть файл…", "Open file…");
+                        enabled: root.can-open;
+                        clicked => { if root.mods-restored { root.review-mods(); } else { root.open-file(); } }
+                    }
+                    Rectangle {horizontal-stretch:1;}
+                    Button {
+                        text: Locale.text("Показать в папке", "Show in folder");
+                        accessible-description: Locale.text("Выделить запись в Проводнике","Select the recording in Explorer");
+                        enabled: root.has-recording && !root.opening && !root.watching;
+                        clicked => { root.edit-record(root.selected, true); }
+                    }
+                    if root.watching && root.watch-hidden: Button {
+                        text: root.cancel-watch-label;
+                        enabled: root.watch-phase != WatchPhase.cancelling;
+                        clicked => { root.watch-phase = WatchPhase.cancelling; root.cancel-watch(); }
+                    }
+                    if root.can-restore && (!root.watching || !root.watch-hidden): Button {
+                        text: Locale.text("Восстановить", "Restore");
+                        primary: true;
+                        enabled: root.can-open && !root.edit-busy && !root.watching;
+                        clicked => { root.restore-record(root.selected); }
+                    }
+                    if root.is-set: Button {
+                        text: Locale.text("Открыть сет","Open set"); primary: true; clicked => {root.open-set(root.selected);}
+                    }
+                    if !root.is-set && !root.can-restore && (!root.watching || !root.watch-hidden): Button {
+                        icon: @image-url("../../crates/ui/play.svg"); text: Locale.text("Смотреть", "Watch");
+                        primary: true;
+                        enabled: root.has-recording && root.ready-to-watch && !root.watching;
+                        clicked => { if root.mods-restored { root.review-mods(); } else { root.watch(root.selected); } }
+                    }
+                }
+            }
+            if archive-page.picking: Rectangle {
+                TouchArea { clicked => { archive-page.picking = false; } }
+                Calendar {
+                    x: min(filters.x + archive-page.anchor, parent.width - self.width);
+                    y: min(filter-strip.y + filters.y + filters.height + Theme.gap + Theme.control-height + Theme.hint-gap, parent.height - self.height);
+                    page <=> archive-page.month;
+                    selected: archive-page.until ? root.until-date : root.from-date;
+                    shift(date, months, days) => { return root.calendar-page(date, "", months, days); }
+                    cancel => { archive-page.picking = false; }
+                    pick(date) => {
+                        archive-page.picking = false;
+                        if archive-page.until { root.until-date = date; } else { root.from-date = date; }
+                        root.filters-changed();
+                    }
+                }
+            }
+            if !archive-page.summary && root.suggesting && root.hints.length > 0: SuggestionList {
+                x: min(filters.x + (root.fighter-hints ? fighter-input.x : player-input.x), parent.width - self.width);
+                y: filter-strip.y + filters.y + player-input.y + player-input.height + Theme.hint-gap;
+                width: root.fighter-hints ? Theme.fighter-popup : Theme.player-popup;
+                available-height: parent.height - self.y;
+                hints: root.hints;
+                art: root.art;
+                active-hint: root.fighter-hints ? fighter-input.cursor-index : player-input.cursor-index;
+                choose(index) => { root.choose-hint(index); }
+            }
+        }
+
+        if root.section == Section.archive: Rectangle { height: Theme.stroke; background: Theme.border; }
+        footer := MatchFooter {
+            valid: root.section == Section.archive && root.selected >= 0 && root.selected < root.rows.length;
+            item: root.rows[root.selected]; outcome:root.outcome;
+            counts: root.archive-status;
+            visible:root.section==Section.archive;
+            height: root.section==Section.archive ? Theme.control-height : 0px;
+        }
+        }
+        // A passive tint leaves the new page interactive from its first frame.
+        if root.animations && root.shade > 0: Rectangle {
+            y: rule.y + rule.height;
+            height: max(0px, footer.y - self.y);
+            background: Theme.background.with-alpha(root.shade);
+        }
+        if root.decision && !root.dialog-active: Rectangle {
+            width: max(root.floating-width, choices.min-width);
+            height: choices.preferred-height;
+            x: parent.width - self.width - Theme.outer-gap;
+            y: parent.height - root.notice-rise(self.height);
+            background: Theme.panel;
+            border-width: Theme.stroke;
+            border-color: Theme.panel-outline;
+            border-radius: Theme.panel-radius;
+            TouchArea {}
+            choices := VerticalLayout {
+                padding: Theme.outer-gap;
+                spacing: Theme.gap;
+                HorizontalLayout {
+                    spacing: Theme.small-gap;
+                    Text {
+                        text: root.question-title;
+                        height: max(Theme.control-height, self.preferred-height);
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        font-weight: Theme.semibold;
+                        color: Theme.text;
+                    }
+                    DismissButton {
+                        enabled: !root.deferring;
+                        activate => { root.defer-question(); }
+                    }
+                }
+                if root.ask-updates: VerticalLayout {
+                    spacing: Theme.small-gap;
+                    initial-mode := ComboBox {
+                        option-label: Locale.text("Обновления", "Updates");
+                        model: root.updates-readonly ? [root.update-choices[1],root.update-choices[2]] : root.update-choices;
+                        current-index: root.updates-readonly ? max(0,root.update-mode - 1) : root.update-mode;
+                    }
+                    Text {
+                        property <int> mode: initial-mode.current-index + (root.updates-readonly ? 1 : 0);
+                        text: self.mode == 2 ? Locale.text("Запросов к GitHub не будет.", "No requests will be sent to GitHub.")
+                            : self.mode == 1 ? Locale.text("Лаунчер сообщит о новых версиях на GitHub, но не будет скачивать обновления.", "Check GitHub and notify me without downloading updates.")
+                            : Locale.text("Лаунчер скачает обновление с GitHub и установит его перед запуском игры или при перезапуске лаунчера.", "The launcher downloads updates from GitHub and installs them before the game starts or when the launcher restarts.");
+                        wrap: word-wrap;
+                        color: Theme.secondary;
+                    }
+                    if root.updates-readonly: Text {
+                        text: root.temporary-update-hint;
+                        wrap: word-wrap; color: Theme.gold;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.small-gap;
+                        Button { text: Locale.text("Спросить позже", "Ask later"); clicked => { root.defer-question(); } }
+                        Button {
+                            primary: true;
+                            text: root.updates-readonly ? Locale.text("Применить", "Apply") : Locale.text("Сохранить","Save");
+                            enabled: root.update-editable && !root.deferring;
+                            clicked => { root.choose-updates(initial-mode.current-index + (root.updates-readonly ? 1 : 0), root.update-beta); }
+                        }
+                    }
+                }
+                if root.ask-plugin: Text {
+                    text: root.needs-loader
+                        ? Locale.text("Лаунчер установит Ultimate ASI Loader в папку игры. Он загружает модуль лаунчера при запуске игры.", "The launcher will install Ultimate ASI Loader in the game folder. It loads the launcher module when the game starts.")
+                        : Locale.text("Ultimate ASI Loader уже установлен. Лаунчер настроит его для загрузки своего модуля при запуске игры.", "Ultimate ASI Loader is already installed. The launcher will configure it to load its module when the game starts.");
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                if root.ask-plugin: Text {
+                    text: Locale.text("При подключении лаунчер ведёт локальную историю матчей, даже если сохранение повторов выключено. Без связи можно запускать игру, но просмотр и оверлей недоступны.", "When connected, the launcher keeps local match history even if replay saving is off. You can still start the game without connecting, but playback and the overlay will be unavailable.");
+                    color: Theme.secondary;
+                    wrap: word-wrap;
+                }
+                if root.ask-plugin: HorizontalLayout {
+                    spacing: Theme.small-gap;
+                    Button { text: Locale.text("Не сейчас", "Not now"); enabled: !root.deferring; clicked => { root.defer-question(); } }
+                    Button { primary: true; text: root.needs-loader ? Locale.text("Установить", "Install") : Locale.text("Подключить", "Connect"); enabled: !root.deferring; clicked => { root.toggle-plugin(true); } }
+                }
+                if !root.ask-updates && !root.ask-plugin: Text {
+                    text: Locale.text("Двойной щелчок по файлу .mkxr в Проводнике откроет карточку матча. Изменить выбор можно в разделе «Настройки → История матчей».", "Double-click a .mkxr file in File Explorer to open the match card. You can change this in Settings → Match History.");
+                    color: Theme.secondary;
+                    wrap: word-wrap;
+                }
+                if !root.ask-updates && !root.ask-plugin: HorizontalLayout {
+                    spacing: Theme.small-gap;
+                    Button { text: Locale.text("Пропустить", "Skip"); clicked => { root.defer-question(); } }
+                    Button { primary: true; text: Locale.text("Открывать в лаунчере", "Use MKX Hub"); enabled: !root.deferring; clicked => { root.toggle-association(true); } }
+                }
+                if root.ask-updates: Status {
+                    text: Locale.text("Настройки → Приложение", "Settings → Application");
+                }
+            }
+        }
+        if root.has-toast && !root.dialog-active: toast := FloatingNotice {
+            width: root.floating-width;
+            x: parent.width - self.width - Theme.outer-gap;
+            y: parent.height - root.notice-rise(self.height);
+            message: root.alert-text;
+            kind: root.alert-kind;
+            actions: root.has-action;
+            dismissed => { root.hide-toast(); }
+            Timer {
+                running: root.auto-dismiss && !toast.engaged && !details.hovered && !details.has-focus;
+                interval: Theme.notice-tick;
+                triggered => { root.advance-notice(); }
+            }
+            Rectangle {
+                x: Theme.tight-gap;
+                y: parent.height - self.height - Theme.tight-gap;
+                width: parent.width - 2 * Theme.tight-gap;
+                height: Theme.control-height;
+                if root.alert == Alert.update: Button {
+                    x: 0px;
+                    text: Locale.text("Пропустить", "Skip version");
+                    enabled: root.update-editable;
+                    width: (parent.width - Theme.small-gap) / 2;
+                    height: parent.height;
+                    clicked => { root.skip-update(); }
+                }
+                details := Button {
+                    primary: root.alert == Alert.update;
+                    visible: root.has-action;
+                    width: root.alert == Alert.update ? (parent.width - Theme.small-gap) / 2 : parent.width;
+                    x: parent.width - self.width;
+                    height: parent.height;
+                    enabled: self.visible && !root.closing && (root.alert == Alert.watch ? root.watch-phase != WatchPhase.cancelling
+                        : root.alert == Alert.queued && root.notice-action == NoticeAction.retry-launch ? root.can-play-game
+                        : root.can-open);
+                    text: root.alert == Alert.report ? Locale.text("Посмотреть отчёт", "View report")
+                        : root.alert == Alert.watch ? root.cancel-watch-label
+                        : root.alert == Alert.connection ? Locale.text("К настройкам", "Settings")
+                        : root.alert == Alert.hidden ? Locale.text("Показать запись", "Show recording")
+                        : root.alert == Alert.restore ? Locale.text("Вернуть фильтры", "Restore filters")
+                        : root.alert == Alert.mods ? Locale.text("Проверить моды", "Check mods")
+                        : root.alert == Alert.update ? Locale.text("Открыть релиз", "View release")
+                        : root.updated ? Locale.text("Что нового", "What’s new")
+                        : root.notice-action == NoticeAction.retry-launch ? Locale.text("Повторить запуск", "Retry launch")
+                        : root.notice-action == NoticeAction.choose-file ? Locale.text("Выбрать другой файл", "Choose another file")
+                        : root.notice-action == NoticeAction.old-folder ? Locale.text("Открыть старую папку", "Open previous folder")
+                        : root.notice-action == NoticeAction.copy-link ? Locale.text("Скопировать ссылку", "Copy link")
+                        : root.notice-action == NoticeAction.recordings ? Locale.text("Настройки истории", "History settings")
+                        : Locale.text("Настройки обновлений", "Update settings");
+                    clicked => {
+                        if root.alert == Alert.report { root.reviewing = true; }
+                        else if root.alert == Alert.watch { root.watch-phase = WatchPhase.cancelling; root.cancel-watch(); }
+                        else if root.alert == Alert.connection { root.settings-tab = 0; root.navigate(Section.settings); }
+                        else if root.alert == Alert.hidden { root.reveal-import(); }
+                        else if root.alert == Alert.restore { root.restore-filters(); }
+                        else if root.alert == Alert.mods { root.review-mods(); }
+                        else if root.alert == Alert.update { root.open-release(); }
+                        else if root.updated { root.reading-notes = true; }
+                        else if root.notice-action == NoticeAction.retry-launch {
+                            if root.mods-restored { root.review-mods(); } else { root.play-game(); }
+                        }
+                        else if root.notice-action == NoticeAction.choose-file { root.hide-toast(); root.open-file(); }
+                        else if root.notice-action == NoticeAction.old-folder { root.open-old-folder(root.notice-link); }
+                        else if root.notice-action == NoticeAction.copy-link {
+                            if root.copy-text(root.notice-link) {
+                                root.notify(NoticeKind.success, root.copy-success);
+                                root.hide-toast();
+                            } else {
+                                root.copy-failed = true;
+                            }
+                        }
+                        else {
+                            root.settings-tab = root.notice-action == NoticeAction.recordings ? 2 : 3;
+                            root.navigate(Section.settings);
+                            root.hide-toast();
+                        }
+                    }
+                }
+            }
+        }
+
+    }
+
+    if root.drag-count > 0 && root.can-open: Rectangle {
+        x: Theme.outer-gap; y: Theme.outer-gap;
+        width: root.width - Theme.outer-span;
+        height: root.height - Theme.outer-span;
+        border-width: Theme.focus-width;
+        border-radius: Theme.dialog-radius;
+        border-color: Theme.accent;
+        background: Theme.drop-scrim;
+        Text {
+            text: root.drag-count == 1 ? Locale.text("Отпустите файл, чтобы открыть запись", "Drop the file to open the replay") : Locale.text("Перетащите одну запись за раз", "Drop one replay at a time");
+            color: Theme.accent;
+            font-size: Theme.title-size;
+            font-weight: Theme.semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

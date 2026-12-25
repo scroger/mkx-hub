@@ -1,0 +1,18 @@
+[package]
+name = "mkx-ui"
+description = "UI components and theme"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+icu_properties = "2.4"
+
+[dev-dependencies]
+skrifa = "0.44"

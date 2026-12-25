@@ -1,0 +1,1337 @@
+import { BackgroundBlend } from "background.slint";
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../../crates/ui/theme.slint";
+import { Portrait } from "../../crates/ui/portrait.slint";
+import { Suggestion, SearchField, SuggestionList } from "../../crates/ui/search.slint";
+import { Locale } from "../../crates/ui/matches.slint";
+import { Action, Button, MenuItem, LineEdit, ComboBox } from "../../crates/ui/controls.slint";
+
+export struct ProfileFighter { name:string, portrait:int, variation:int }
+export struct ProfileRecent {
+    date:string, label:string, score:string, result:int, opponent:string, long:bool, before:int,
+    mine:ProfileFighter, theirs:ProfileFighter, mode:string
+}
+export struct ProfileScore { played:string, wins:string, losses:string, rate:string, rate-base:string }
+export struct ProfileMode { name:string, score:ProfileScore, rank:string, best:string, updated:string }
+export struct ProfileInsight {steam-id:string,title:string,name:string,first:int,second:int,score:ProfileScore}
+export struct AccountChoice { name:string, status:string, selected:bool }
+export struct ProfileData {
+    accounts:[AccountChoice], featured:[int], steam-active:bool, unavailable:bool, loading:bool,
+    variations:[string], insights:[ProfileInsight],
+    name:string, status:string, message:string, playing:bool, other:bool, position:int, count:int,
+    avatar:int, top:[ProfileFighter], recent:[ProfileRecent], long-results:int, local:ProfileScore, local-note:string,
+    mkx:[ProfileScore], mkx-note:string, modes:[ProfileMode],
+}
+
+component Label inherits Text {
+    color: Theme.secondary;
+    vertical-alignment: center;
+    font-size: Theme.caption-size;
+    overflow: elide;
+}
+
+component Metric inherits Rectangle {
+    in property <string> title;
+    in property <string> number;
+    in property <color> ink: Theme.text;
+    in property <bool> first;
+    in property <bool> covered;
+    horizontal-stretch:1;
+    property <length> inset:first ? 0px : Theme.stat-inset;
+    if !root.first && !root.covered: Rectangle {
+        x:0px;width:Theme.stroke;height:min(root.height - Theme.tight-gap,Theme.stat-divider-height);
+        y:(root.height - self.height)/2;background:Theme.stat-divider;
+    }
+    if !root.covered: VerticalLayout {
+        x:root.inset; width:parent.width - root.inset - Theme.stat-end-gap; height:parent.height;
+        alignment:center;
+        Label {text:root.title; font-size:root.width<Theme.stat-title-narrow ? Theme.label-size : Theme.caption-size;}
+        Label {
+            text:root.number; font-size:min(Theme.stat-size,root.height*0.43,
+                max(Theme.stat-min-size,(root.width - root.inset - Theme.hint-gap) / max(1,root.number.character-count * 0.62)));
+            font-weight:700;color:root.ink;
+        }
+    }
+}
+
+export component Summary inherits Rectangle {
+    in property <ProfileScore> score;
+    in property <length> popup-left;
+    in property <length> popup-width;
+    pure function covered(index:int) -> bool {
+        let span=(root.width - Theme.summary-span) / 4;
+        let left=Theme.stat-inset + index*span;
+        return root.popup-width>0px && root.popup-left<left+span && root.popup-left+root.popup-width>left;
+    }
+    background: @linear-gradient(105deg,Theme.overview-tint,Theme.panel);
+    border-color: Theme.border; border-width: Theme.stroke;
+    VerticalLayout {
+        padding-left: Theme.stat-inset; padding-right: Theme.stat-inset;
+        HorizontalLayout {
+            Metric {first:true; width: (root.width - Theme.summary-span) / 4; title: Locale.text("Матчи","Matches"); covered: root.covered(0); number: root.score.played; }
+            Metric { width: (root.width - Theme.summary-span) / 4; title: Locale.text("Победы","Wins"); covered: root.covered(1); number: root.score.wins; ink: Theme.stat-win; }
+            Metric { width: (root.width - Theme.summary-span) / 4; title: Locale.text("Поражения","Losses"); covered: root.covered(2); number: root.score.losses; ink: Theme.stat-loss; }
+            Metric { width: (root.width - Theme.summary-span) / 4; title: root.score.rate-base=="" ? Locale.text("Процент побед","Win rate") : Locale.text("% побед (","Win rate (")+root.score.wins+Locale.text(" из "," of ")+root.score.rate-base+")"; covered: root.covered(3); number: root.score.rate; ink: Theme.stat-rate; }
+        }
+    }
+}
+
+component Line inherits HorizontalLayout {
+    in property <ProfileMode> item;
+    in property <bool> heading;
+    property <color> ink: heading ? Theme.muted : Theme.text;
+    padding-left: Theme.outer-gap;
+    padding-right: Theme.outer-gap;
+    Label { text: root.heading ? Locale.text("Режим","Mode") : root.item.name; color: root.ink; }
+    for value[index] in [root.item.score.played,root.item.score.wins,root.item.score.losses,root.item.score.rate,root.item.best,root.item.rank]: Label {
+        width: min(Theme.board-stat-width,root.width * (index==4 ? 0.118 : 0.092));
+        horizontal-alignment: center;
+        text: root.heading ? [Locale.text("Матчи","Matches"),Locale.text("Победы","Wins"),Locale.text("Поражения","Losses"),Locale.text("% побед","Win rate"),Locale.text("Лучшая серия","Best streak"),Locale.text("Место","Rank")][index] : value;
+        color:root.heading || value=="—" ? root.ink : index==1 ? Theme.stat-win : index==2 ? Theme.stat-loss : index==3 ? Theme.stat-rate : root.ink;
+    }
+    Label { width: Theme.board-date-width; text: root.heading ? Locale.text("Обновлено","Updated") : root.item.updated; color: Theme.muted; horizontal-alignment: right; }
+}
+
+component ProfileLink inherits Action {
+    in property <bool> trailing;
+    in property <bool> highlighted;
+    accessible-role:button;
+    Rectangle {
+        x:0px;y:0px;width:root.width;height:root.height;
+        background:root.hovered || root.has-focus ? Theme.control-hover : transparent;
+        Label {
+            x:0px;width:parent.width;
+            text:root.text; font-size:Theme.body-size;
+            color:!root.enabled ? Theme.disabled-text : root.hovered || root.has-focus || root.highlighted ? Theme.stat-rate : Theme.secondary;
+            horizontal-alignment:root.trailing ? right : center;
+        }
+    }
+}
+
+component ProfileStatus inherits HorizontalLayout {
+    in property <ProfileData> data;
+    height:Theme.profile-status-height;spacing:Theme.small-gap;
+    Rectangle {
+        width:Theme.status-dot;
+        Rectangle {
+            width:parent.width;height:self.width;y:(parent.height - self.height)/2;
+            border-radius:Theme.status-radius;border-width:Theme.stroke;
+            border-color:root.data.playing ? Theme.stat-win : root.data.steam-active ? Theme.profile-steam : root.data.other ? Theme.stat-rate : Theme.muted;
+            background:root.data.playing || root.data.steam-active ? self.border-color : transparent;
+        }
+    }
+    Label {text:root.data.status;}
+}
+
+component ProfilePortrait inherits Rectangle {
+    in property <[image]> art;
+    in property <int> icon;
+    in property <int> variation;
+    in property <int> place;
+    width: self.height;
+    background: @linear-gradient(90deg, Theme.control, Theme.portrait-shine, Theme.control);
+    photo := Portrait { art:root.art; portrait:root.icon; variation:root.variation; width:parent.width; framed:true; }
+    if !photo.has-portrait: Text {
+        text:"?";
+        horizontal-alignment:center; vertical-alignment:center;
+        y:0px;height:parent.height - (root.place>0 ? Theme.rank-height : 0px);
+        font-size:min(parent.height * 0.56,self.height * 0.87);color:Theme.text;
+    }
+
+    if root.place>0: Rectangle {
+        width: Theme.rank-width; height: Theme.rank-height; x:parent.width - self.width; y: parent.height - self.height;
+        background: Theme.background.with-alpha(0.82);
+        Label { text:"#"+root.place; font-size:Theme.label-size; horizontal-alignment:center; color:Theme.text; }
+    }
+}
+
+export component ProfilePage inherits Rectangle {
+    in property <image> backdrop;
+    in property <ProfileData> data;
+    in property <[image]> art;
+    in-out property <int> mode;
+    callback picker();
+    callback game();
+    callback fighters(int);
+    property <bool> compact: root.height < Theme.profile-compact;
+    property <bool> switchable: data.count > 1 || (data.position == 0 && data.count > 0);
+    vertical-stretch: 1;
+    if root.data.position == 0: VerticalLayout {
+        alignment:center; spacing: Theme.outer-gap;
+        width:min(Theme.profile-empty-width,parent.width); x:(parent.width - self.width)/2;
+        ProfilePortrait {x:(parent.width - self.width)/2;height:Theme.empty-avatar;icon:root.art.length - 1;art:root.art;}
+        if root.data.count==0 && !root.data.loading: Text {text:root.data.unavailable ? Locale.text("Профили недоступны","Profiles unavailable") : Locale.text("Первый профиль","First profile");color:Theme.text; font-weight:Theme.semibold; font-size:Theme.profile-name-size; horizontal-alignment:center;}
+        Text { text:root.data.message; wrap:word-wrap; horizontal-alignment:center; color:Theme.secondary; }
+        if !root.data.loading: HorizontalLayout {
+            alignment:center;
+            Button {text:root.switchable ? Locale.text("Выбрать профиль","Choose profile") : Locale.text("К игре","Game"); primary:true;clicked=>{if root.switchable {root.picker();} else {root.game();}}}
+        }
+    }
+    if root.data.position > 0: Rectangle {
+        background: Theme.panel;
+        if root.backdrop.width>0: Image {
+            width:parent.width;height:parent.height;source:root.backdrop;image-fit:cover;
+        }
+        Rectangle {background:@linear-gradient(90deg, Theme.background.with-alpha(0.74), Theme.panel.with-alpha(0.12) 48%, Theme.background.with-alpha(0.68));}
+        Rectangle {border-width:Theme.stroke; border-color:Theme.stat-divider;}
+        HorizontalLayout {
+            padding-top:root.height<Theme.profile-bar-dense ? Theme.tight-gap : Theme.outer-gap;
+            padding-bottom:self.padding-top;
+            padding-left:Theme.profile-inset; padding-right:Theme.profile-inset;
+            spacing:root.height<Theme.profile-bar-dense ? Theme.small-gap : Theme.profile-inset;
+            ProfilePortrait {height:parent.height - (root.height<Theme.profile-bar-dense ? 2 * Theme.tight-gap : 2 * Theme.outer-gap);icon:root.data.avatar;variation:root.data.top.length>0 ? root.data.top[0].variation : 0;art:root.art;}
+            VerticalLayout {
+                alignment:center;spacing:root.height<Theme.profile-bar-dense ? 0px : Theme.tight-gap;
+                Label {text:root.data.name; color:Theme.text; font-size:root.height<Theme.profile-bar-dense ? Theme.body-size : Theme.profile-name-size;font-weight:Theme.semibold;}
+                ProfileStatus {data:root.data;}
+            }
+            for f[i] in root.data.top: Action {
+                width:i==2 ? Theme.profile-selector-width - Theme.profile-inset + Theme.small-gap + Theme.stroke : min(Theme.profile-slot,root.width*0.21);
+                height:root.height - (root.height<Theme.profile-bar-dense ? 2 * Theme.tight-gap : 2 * Theme.outer-gap);
+                text:f.name + (i<root.data.variations.length && root.data.variations[i]!="" ? " ("+root.data.variations[i]+")" : "");
+                activate=>{root.fighters(i);}
+                Rectangle {background:parent.hovered ? Theme.control-hover : transparent;}
+                HorizontalLayout {
+                    width:parent.width;height:parent.height;spacing:Theme.small-gap;
+                    Rectangle {width:Theme.stroke;background:Theme.border;}
+                    Rectangle {
+                        width:min(Theme.top-portrait,root.height - Theme.profile-status-height);
+                        ProfilePortrait {height:parent.width;y:(parent.height - self.height)/2;icon:f.portrait;variation:f.variation;art:root.art;place:i+1;}
+                    }
+                    VerticalLayout {
+                        alignment:center;spacing:Theme.tight-gap;
+                        Label {text:f.name;color:Theme.text;font-weight:Theme.semibold;font-size:Theme.body-size;}
+                        Label {text:i<root.data.variations.length ? root.data.variations[i] : "";}
+                    }
+                }
+            }
+        }
+    }
+}
+
+export struct ProfileMetric { next-index:int, title:string, value:string, hint:string, available:bool, level:float }
+export struct ProfileTrend {
+    preset:int, start:string, end:string, note:string, loading:bool, peak:int,
+    sets:[ProfileMetric], totals:[ProfileMetric], extra:[ProfileMetric], counts:[ProfileMetric], rates:[ProfileMetric]
+}
+
+global Periods {
+    out property <[string]> labels: [Locale.text("Всё время","All time"),Locale.text("Сегодня","Today"),Locale.text("7 дней","7 days"),Locale.text("30 дней","30 days"),Locale.text("90 дней","90 days"),Locale.text("100 матчей","100 matches"),Locale.text("Выбрать даты","Date range")];
+}
+
+export component ProfileNav inherits VerticalLayout {
+    in property <int> tab;
+    in property <ProfileTrend> series;
+    in-out property <int> mode;
+    callback choose(int);
+    callback period(int,string,string);
+    in property <bool> online;
+    in property <string> stamp;
+    in property <bool> compact;
+    in-out property <bool> editing;
+    in property <int> account;
+    in property <bool> lifetime;
+    changed account=>{root.editing=false;root.start=root.series.start;root.end=root.series.end;}
+    property <string> start:series.start;
+    property <string> end:series.end;
+
+    spacing:root.compact ? Theme.tight-gap : Theme.column-gap;
+    HorizontalLayout {
+        height:Theme.control-height; spacing:Theme.tight-gap;
+        for t[i] in [Locale.text("Статистика лаунчера","Launcher stats"),Locale.text("Статистика MKX","MKX stats")]: Button {
+            width:i==0 ? Theme.launcher-tab-width : Theme.mkx-tab-width;text:t;selected:root.online==(i==1);clicked=>{root.choose(i==1 ? 6 : 0);}
+        }
+        Rectangle {horizontal-stretch:1;}
+        if root.lifetime: Label {width:Theme.profile-selector-width;text:Locale.text("Всё время","All time");horizontal-alignment:right;}
+        if !root.lifetime && !root.online: ComboBox {
+            width:Theme.profile-selector-width;option-label:Locale.text("Период","Period");model:Periods.labels;current-index:root.editing ? 6 : root.series.preset;
+            selected(v)=>{root.editing=self.current-index==6;if root.editing {root.start=root.series.start;root.end=root.series.end;}else{root.period(self.current-index,"","");}}
+        }
+        if root.online && root.tab==6: ComboBox {
+            width:Theme.profile-selector-width;option-label:Locale.text("Режим","Mode");model:[Locale.text("Онлайн","Online"),Locale.text("Офлайн","Offline"),Locale.text("Все матчи","All matches")];
+            current-index <=> root.mode; selected(v)=>{if root.tab==6 {root.choose(6);}}
+        }
+    }
+    if root.editing && !root.online: HorizontalLayout {
+        height:Theme.control-height;spacing:Theme.gap;alignment:LayoutAlignment.end;
+        Button {text:Locale.text("Отмена","Cancel");clicked=>{root.editing=false;}}
+        Label {text:Locale.text("С","From");}
+        LineEdit {width:Theme.period-date-width;text <=> root.start;placeholder-text:Locale.text("ДД.ММ.ГГГГ","DD.MM.YYYY");}
+        Label {text:Locale.text("По","To");}
+        LineEdit {width:Theme.period-date-width;text <=> root.end;placeholder-text:Locale.text("ДД.ММ.ГГГГ","DD.MM.YYYY");}
+        Button {text:Locale.text("Применить","Apply");clicked=>{root.period(6,root.start,root.end);}}
+    }
+    if !root.editing: Rectangle {
+        height:root.compact ? Theme.control-height : Theme.profile-tab-height;
+        Rectangle {y:parent.height - Theme.stroke;height:Theme.stroke;background:Theme.border;}
+        if root.tab==6: Label {
+            x:parent.width/2; width:parent.width/2; height:parent.height; horizontal-alignment:right;
+            text:Locale.text("Сохранение MKX","MKX save")+"   "+root.stamp;
+        }
+        HorizontalLayout {
+        height:parent.height;spacing:Theme.tight-gap;alignment:LayoutAlignment.start;
+        for t[i] in (root.online ? [Locale.text("Персонажи","Fighters"),Locale.text("Таблицы Steam","Steam leaderboards")] : [Locale.text("Обзор","Overview"),Locale.text("Персонажи","Fighters"),Locale.text("Соперники","Opponents"),Locale.text("Матчапы","Matchups"),Locale.text("Матрица","Matrix"),Locale.text("Сеты","Sets")]): MenuItem {
+            property <int> page:root.online ? 6+i : i;
+            text:t;selected:root.tab==self.page;activate=>{root.choose(self.page);}
+        }
+        }
+    }
+}
+
+export component GameStats inherits VerticalLayout {
+    in property <ProfileData> data;
+    in property <int> mode;
+    in property <bool> boards;
+    spacing:Theme.tight-gap;
+    if !root.boards: Summary {
+        height:root.height;score:root.data.mkx[root.mode];
+    }
+    if root.boards: VerticalLayout {
+        Rectangle { background:Theme.table-title; Line { heading:true; } }
+        for m[i] in root.data.modes: Rectangle { background:mod(i,2)==0 ? Theme.table-dark : Theme.panel; Line { item:m; } }
+    }
+    @children
+}
+
+export component AccountButton inherits Action {
+    in property <ProfileData> data;
+    in property <[image]> art;
+    callback cycle(int);
+    callback profile();
+    accessible-role:button;
+    property <string> caption:data.unavailable ? Locale.text("Профили недоступны","Profiles unavailable") : data.loading ? Locale.text("Загружаем…","Loading…") : data.position>0 ? data.name : data.count>0 ? Locale.text("Выбрать профиль","Choose profile") : Locale.text("Нет профиля","No profile");
+    text:Locale.text("Профиль","Profile")+"  "+caption;
+    public function show-menu(){menu.show();}
+    public function open-profile(){
+        if root.data.count<=1 {
+            if root.data.count==1 && root.data.position==0 {root.cycle(2);}
+            root.profile();
+        } else { root.show-menu(); }
+    }
+    activate=>{root.open-profile();}
+    Rectangle {
+        background:root.hovered ? Theme.control-hover : Theme.control;
+        border-width:Theme.stroke; border-color:Theme.control-outline;
+        HorizontalLayout {
+            padding:Theme.hint-gap; spacing:Theme.small-gap;
+            ProfilePortrait {height:parent.height - Theme.small-gap; icon:root.data.position>0 && root.data.avatar>0 ? root.data.avatar : root.art.length - 1; art:root.art;}
+            Label {text:root.caption;color:Theme.text;font-weight:Theme.semibold;font-size:Theme.body-size;}
+            Label {width:Theme.profile-chevron;text:"›";horizontal-alignment:center;}
+        }
+    }
+    menu := PopupWindow {
+        x:root.width - self.width; y:root.height + Theme.small-gap;
+        width:Theme.profile-picker;
+        height:2 * Theme.column-gap + Theme.summary-title-height + Theme.tight-gap + root.data.accounts.length*(Theme.account-row-height + Theme.tight-gap) - Theme.tight-gap + (root.data.count>root.data.accounts.length ? Theme.control-height + Theme.tight-gap : 0px);
+        Rectangle {
+            background:Theme.panel; border-color:Theme.panel-outline; border-width:Theme.stroke;
+            VerticalLayout {
+                padding:Theme.column-gap;spacing:Theme.tight-gap;
+                Label {height:Theme.summary-title-height;text:Locale.text("ПРОФИЛИ STEAM","STEAM PROFILES");color:Theme.stat-rate;letter-spacing:Theme.label-spacing;font-weight:Theme.semibold;}
+                for user[i] in root.data.accounts: Action {
+                    height:Theme.account-row-height;horizontal-stretch:1;
+                    text:user.name+"  "+user.status;
+                    init=>{if user.selected || (i==0 && root.data.position==0) {self.focus();}}
+                    activate=>{menu.close();if !user.selected {root.cycle(i+2);} root.profile();}
+                    Rectangle {
+                        background:parent.hovered ? Theme.control-hover : user.selected ? Theme.selected-control : Theme.control;
+                        border-width:Theme.stroke;border-color:user.selected ? Theme.stat-rate : Theme.control-outline;
+                        HorizontalLayout {
+                            padding:Theme.account-inset; spacing:Theme.small-gap;
+                            ProfilePortrait {height:Theme.account-row-height - 2*Theme.account-inset;icon:user.selected ? root.data.avatar : root.art.length - 1;art:root.art;}
+                            VerticalLayout {
+                                alignment:center;
+                                Label {text:user.name;color:Theme.text;font-weight:Theme.semibold;font-size:Theme.body-size;}
+                                Label {text:user.status;}
+                            }
+                            if user.selected: Label {width:Theme.profile-chevron;text:"✓";color:Theme.stat-rate;}
+                        }
+                    }
+                }
+                if root.data.count>root.data.accounts.length: HorizontalLayout {
+                    height:Theme.control-height;spacing:Theme.tight-gap;
+                    Button {text:"‹"; accessible-label:Locale.text("Предыдущий профиль","Previous profile");clicked=>{menu.close();root.cycle(-1);}}
+                    Button {text:"›"; accessible-label:Locale.text("Следующий профиль","Next profile");clicked=>{menu.close();root.cycle(1);}}
+                }
+            }
+        }
+    }
+}
+
+component ResultButton inherits Action {
+    in property <ProfileRecent> item;
+    out property <bool> highlighted:self.hovered || self.has-focus;
+    property <color> ink:item.result>0 ? Theme.win
+        : item.result<0 ? (self.highlighted ? Theme.stat-loss : Theme.loss) : Theme.secondary;
+    text:item.label;
+    accessible-role:button;
+    Rectangle {
+        background:root.highlighted ? Theme.control-hover : root.item.result>0 ? Theme.result-win-fill : root.item.result<0 ? Theme.result-loss-fill : Theme.control;
+        border-width:Theme.stroke; border-color:root.highlighted ? Theme.text : root.item.result>0 ? Theme.result-win-border : root.item.result<0 ? Theme.result-loss-border : Theme.control-outline;
+        border-radius:Theme.control-radius;
+        Label {
+            text:root.item.score; color:root.ink; horizontal-alignment:center;
+            font-size:root.item.long || root.width < Theme.control-height ? Theme.label-size : Theme.caption-size;
+            font-weight:Theme.semibold;
+        }
+    }
+}
+
+export component ProfileHome inherits TouchArea {
+    in property <image> dark;
+    in property <bool> launch-focus;
+    property <bool> stats-focus;
+    property <int> fighter-focus: -1;
+    in property <bool> keyboard-nav;
+    property <bool> active-area: root.keyboard-nav
+        ? root.launch-focus || root.stats-focus || root.focused >= 0 || root.fighter-focus >= 0
+        : self.has-hover && self.mouse-y >= 0px && self.mouse-y < root.top-height;
+    callback fighters(int);
+    in property <image> backdrop;
+    in property <ProfileData> data;
+    in property <[image]> art;
+    callback profile();
+    callback recent(int);
+    callback archive();
+    vertical-stretch:1;
+    property <bool> active: data.position>0;
+    property <bool> small: self.top-height < Theme.home-panel + Theme.column-gap;
+    out property <int> count: min(data.recent.length,3);
+    out property <int> visible-rows:min(count,self.height>=Theme.home-three-rows ? 3 : self.height>=Theme.home-two-rows ? 2 : 1);
+    out property <length> top-height:self.height - (count>0 ? Theme.home-results-heading + visible-rows * Theme.row-height : 0px);
+    out property <length> left-width: active ? self.width * 0.505 : 0px;
+    property <int> pointed:-1;
+    property <int> focused:-1;
+    property <int> preview: pointed>=0 ? pointed : focused;
+    Rectangle {
+        y:0px;height:root.top-height;background:root.backdrop.width>0 ? transparent : Theme.home-fallback;
+        if root.backdrop.width > 0: BackgroundBlend {
+            base: root.dark.width > 0 ? root.dark : root.backdrop;
+            target: root.dark.width > 0 ? root.backdrop : root.dark;
+            reveal: !Theme.animations || (root.active-area && !Theme.dialog-active);
+        }
+        Rectangle {border-width:Theme.stroke;border-color:Theme.border;}
+    }
+    if root.active: Rectangle {
+        x:root.small ? Theme.column-gap : Theme.home-margin; width:root.left-width - self.x; height:min(root.top-height - (root.small ? Theme.home-short-inset : Theme.home-inset),root.count==0 ? Theme.home-panel-empty : Theme.home-panel); y:(root.top-height - self.height)/2;
+        background: Theme.panel; border-width:Theme.stroke; border-color:Theme.border;
+        VerticalLayout {
+            padding:root.small ? Theme.column-gap : Theme.profile-inset;
+            spacing:root.small ? Theme.tight-gap : Theme.column-gap;
+            HorizontalLayout {
+                height:root.small ? Theme.home-avatar-small : Theme.home-avatar; spacing:Theme.outer-gap;
+                ProfilePortrait { height:parent.height; icon:root.data.avatar; variation:root.data.top.length>0 ? root.data.top[0].variation : 0; art:root.art; }
+                VerticalLayout {
+                    alignment:center; spacing:Theme.tight-gap;
+                    Label { text:root.data.name; color:Theme.text; font-size:root.small ? Theme.title-size : Theme.stat-size; font-weight:Theme.semibold; }
+                    ProfileStatus {data:root.data;}
+                }
+            }
+            if root.count>0: HorizontalLayout {
+                height:root.small ? Theme.home-stat-small : Theme.home-stat;
+                Metric {first:true; title:Locale.text("Матчи","Matches"); number:root.data.local.played; }
+                Metric { title:Locale.text("Победы","Wins"); number:root.data.local.wins; ink:Theme.stat-win; }
+                Metric { title:Locale.text("Поражения","Losses"); number:root.data.local.losses; ink:Theme.stat-loss; }
+                Metric { title:self.width<Theme.stat-title-narrow ? Locale.text("% побед","Win rate") : Locale.text("Процент побед","Win rate"); number:root.data.local.rate; ink:Theme.stat-rate; }
+            }
+            if root.count>0: VerticalLayout {
+                spacing:root.small ? Theme.hint-gap : Theme.small-gap;
+                alignment:center;
+                HorizontalLayout {
+                    height:Theme.summary-title-height;
+                    Label {text:Locale.text("Последние результаты","Latest results");color:Theme.text;font-weight:Theme.semibold;}
+                    Label {
+                        text:root.preview>=0 && root.preview<root.data.recent.length ? root.data.recent[root.preview].label : Locale.text("Сначала новые","Newest first");
+                        horizontal-alignment:right;color:root.preview>=0 ? Theme.text : Theme.muted;
+                        horizontal-stretch:1;
+                    }
+                }
+                // Keep the ten numeric slots by default. Share space with wide labels
+                // and fold into five columns only when digits would start clipping.
+                scores := Rectangle {
+                    property <int> wide: root.data.long-results;
+                    property <length> gap: wide > 0 ? Theme.hint-gap : Theme.small-gap;
+                    property <length> slot: (self.width - 9 * self.gap) / 10;
+                    property <length> extra: max(0px, Theme.result-long - self.slot);
+                    property <length> narrow: slot - self.extra * wide / max(1,10 - wide);
+                    property <bool> folded: wide > 0 && (self.narrow < Theme.result-short
+                        || (wide == 10 && self.extra > 0px));
+                    property <bool> two-rows: folded && root.data.recent.length > 5;
+                    height: two-rows ? Theme.control-height + Theme.column-gap : Theme.control-height;
+                    for m[i] in root.data.recent:ResultButton {
+                        property <length> broad: scores.slot + scores.extra;
+                        width:scores.folded ? (scores.width - 4 * scores.gap)/5 : m.long ? self.broad : scores.narrow;
+                        height:scores.two-rows ? (scores.height - Theme.hint-gap)/2 : scores.height;
+                        x:scores.folded ? mod(i,5)*(self.width + scores.gap)
+                            : i*(scores.narrow + scores.gap) + m.before*(self.broad - scores.narrow);
+                        y:scores.two-rows && i>=5 ? self.height + Theme.hint-gap : 0px;
+                        item:m;
+                        changed hovered=>{if self.hovered {root.pointed=i;} else if root.pointed==i {root.pointed=-1;}}
+                        changed has-focus=>{if self.has-focus {root.focused=i;} else if root.focused==i {root.focused=-1;}}
+                        activate=>{root.recent(i);}
+                    }
+                }
+            }
+            if root.count==0: VerticalLayout {
+                alignment:center;spacing:Theme.small-gap;
+                Label {text:root.data.local.played=="—" ? Locale.text("Не удалось показать статистику","Stats unavailable") : Locale.text("Матчей пока нет","No matches yet");color:Theme.text;font-size:Theme.title-size;font-weight:Theme.semibold;}
+                Text {
+                text:root.data.local-note; color:Theme.secondary; wrap:word-wrap; vertical-alignment:center; }
+            }
+            HorizontalLayout {
+                height:root.small ? Theme.recent-row-small : Theme.recent-row; spacing:Theme.gap;
+                for f[i] in root.data.top: Action {
+                    width:parent.height;height:parent.height;text:f.name;
+                    changed has-focus => {
+                        if self.has-focus { root.fighter-focus = i; }
+                        else if root.fighter-focus == i { root.fighter-focus = -1; }
+                    }
+                    activate=>{root.fighters(i);}
+                    ProfilePortrait {height:parent.height;icon:f.portrait;variation:f.variation;art:root.art;place:i+1;}
+                    if self.hovered: Rectangle {border-color:Theme.stat-rate;border-width:Theme.stroke;}
+                }
+                Rectangle { horizontal-stretch:1; }
+                VerticalLayout {
+                    alignment:center;
+                    Button {
+                        text: Locale.text("Вся статистика ›","Full stats ›");
+                        changed has-focus => { root.stats-focus = self.has-focus; }
+                        clicked=>{root.profile();}
+                    }
+                }
+            }
+        }
+    }
+    @children
+    if root.count>0: HorizontalLayout {
+        x:0px; width:root.width; y:root.top-height + Theme.tight-gap; height:Theme.control-height;
+        Label {text:Locale.text("Последние матчи","Latest matches");font-size:Theme.recent-title-size;color:Theme.text;font-weight:Theme.semibold;}
+        ProfileLink {width:Theme.recent-archive;trailing:true;highlighted:true;text:Locale.text("История матчей ›","Match History ›");activate=>{root.archive();}}
+    }
+}
+
+component StatButton inherits Action {
+    in property <ProfileMetric> item;
+    in property <color> ink:Theme.text;
+    in property <bool> slim;
+    in property <bool> first;
+    in property <bool> last;
+    focus-gap:0px;
+    text:item.hint;
+    accessible-role:button;
+    out property <bool> marked: self.hovered || self.has-focus;
+    Rectangle {
+        background:root.marked ? Theme.control-hover : transparent;
+        if !root.slim: Metric {
+            x:root.first ? Theme.stat-inset - Theme.stroke : 0px;
+            width:parent.width - self.x - (root.last ? Theme.stat-inset - Theme.stroke : 0px);
+            first:root.first;
+            title:root.item.title; number:root.item.value; ink:root.ink;
+        }
+        if root.slim: Label {
+            text:root.item.title+"   "+root.item.value;
+            horizontal-alignment:center;
+        }
+
+    }
+}
+
+// MatchList handles scrolling and every row action. Bound its viewport to
+// whole rows on profile pages, including when a shorter window is restored.
+component ProfileMatches inherits Rectangle {
+    vertical-stretch:1;
+    VerticalLayout {
+        x:0px;y:0px;width:parent.width;
+        height:Theme.header-height + max(1, floor((parent.height - Theme.header-height) / Theme.row-height)) * Theme.row-height;
+        @children
+    }
+}
+
+export component SetsPage inherits VerticalLayout {
+    in property <bool> compact;
+    in property <ProfileTrend> series;
+    callback drill();
+    property <bool> available:root.series.sets.length==6 && root.series.sets[0].available && !root.series.loading;
+    property <bool> extras:root.available && (root.series.sets[4].value!="0" || root.series.sets[5].value!="0");
+    spacing:root.compact ? Theme.small-gap : Theme.profile-gap;
+    if root.available: Rectangle {
+        height:root.compact ? Theme.matchup-summary-small : Theme.overview-strip;
+        background:@linear-gradient(105deg,Theme.overview-tint,Theme.panel);
+        border-width:Theme.stroke;border-color:Theme.border;
+        HorizontalLayout {
+            padding-left:Theme.stat-inset;padding-right:Theme.stat-inset;
+            for m[i] in root.series.sets: Metric {
+                visible:i<4 || root.extras;
+                first:i==0;width:self.visible ? (root.width - Theme.summary-span)/(root.extras ? 6 : 4) : 0px;
+                title:m.title;number:m.value;
+                ink:i==1 ? Theme.stat-win : i==2 ? Theme.stat-loss : i==3 ? Theme.stat-rate : Theme.text;
+            }
+        }
+    }
+    Rectangle {
+        vertical-stretch:1;
+        if !root.available: Label {
+            horizontal-alignment:center;
+            text:root.series.loading ? Locale.text("Считаем результаты…","Loading results…") : root.series.sets.length==0 ? root.series.note
+                : Locale.text("За выбранный период сетов нет.","No sets in this period.");
+        }
+        ProfileMatches {visible:root.available;@children}
+    }
+    if root.available: HorizontalLayout {
+        height:Theme.control-height;spacing:Theme.gap;
+        Label {text:Locale.text("До 10 последних сетов","Up to 10 recent sets");}
+        Button {width:Theme.profile-selector-width;primary:true;text:Locale.text("Показать все сеты","Show all sets");clicked=>{root.drill();}}
+    }
+}
+
+export component TrendPage inherits Rectangle {
+    callback game();
+    in property <ProfileTrend> series;
+    in property <ProfileData> data;
+    in property <[image]> art;
+    in-out property <bool> rate;
+    in-out property <int> last;
+    callback drill(int);
+    callback matchup(int);
+    property <int> hover-key:-1;
+    property <int> current:hover-key;
+    property <int> point-index:floor((current - 10)/2);
+    property <int> interval:last>=10 && last<10+2*points.length ? floor((last - 10)/2) : points.length - 1;
+    property <[ProfileMetric]> points: rate ? series.rates : series.counts;
+    property <bool> compact:self.height<Theme.overview-compact;
+    property <bool> empty:!series.loading && (series.totals.length==0 || !series.totals[0].available);
+    property <string> hint: current<0 || series.totals.length==0 ? points.length==0 ? "" : rate ? Locale.text("Точка открывает матчи с победителем.","Points open decided matches.") : Locale.text("Точка открывает матчи интервала.","Points open matches in that interval.") : current<7 ? series.totals[current].hint
+        : current<10 ? series.extra[current - 7].hint
+        : point-index>=points.length ? "" : points[point-index].hint;
+    function open(index:int) { root.last=index; root.drill(index); }
+    vertical-stretch:1;
+    if root.empty: VerticalLayout {
+        width:parent.width;height:parent.height;alignment:center;spacing:Theme.profile-gap;
+        Label {text:root.series.totals.length==0 ? Locale.text("Не удалось показать статистику","Stats unavailable") : root.series.preset!=0 ? Locale.text("За этот период матчей нет","No matches in this period") : Locale.text("Здесь появится ваша статистика","Your stats will appear here");color:Theme.text;horizontal-alignment:center;font-size:Theme.recent-title-size;font-weight:Theme.semibold;}
+        Label {text:root.series.totals.length>0 && root.series.preset!=0 ? Locale.text("Выберите другой период.","Choose a different period.") : root.series.note;horizontal-alignment:center;}
+        if root.series.totals.length>0 && root.series.preset==0: HorizontalLayout {
+            alignment:center;
+            Button {text:Locale.text("К игре","Game");primary:true;clicked=>{root.game();}}
+        }
+    }
+    if !root.empty: VerticalLayout {
+        x:0px;y:0px;width:root.width;height:root.height;
+        spacing:root.compact ? Theme.tight-gap : Theme.profile-gap;
+        Rectangle {
+            height:root.compact ? Theme.overview-strip-small : Theme.overview-strip;
+            background:@linear-gradient(105deg,Theme.overview-tint,Theme.panel);
+            border-width:Theme.stroke;border-color:Theme.border;
+            for m[i] in root.series.totals: StatButton {
+                first:i==0;
+                property <length> step:(parent.width - Theme.stat-inset - Theme.profile-selector-width)/6;
+                last:i==6;
+                x:self.first ? Theme.stroke : Theme.stat-inset + i*self.step;
+                y:Theme.stroke;
+                width:(self.last ? parent.width - Theme.stroke : Theme.stat-inset + (i+1)*self.step) - self.x;
+                height:parent.height - 2*Theme.stroke;
+                item:m;enabled:m.available && !root.series.loading;
+                ink:i==1 ? Theme.stat-win : i==2 ? Theme.stat-loss : i==3 ? Theme.stat-rate : Theme.text;
+                changed marked=>{if self.marked {root.hover-key=i;} else if root.hover-key==i {root.hover-key=-1;}}
+                activate=>{root.open(i);}
+            }
+        }
+        HorizontalLayout {
+            spacing:root.compact ? Theme.small-gap : Theme.profile-gap;
+            Rectangle {
+                width:root.width*(root.compact ? 0.53 : 0.544); background:Theme.panel; border-color:Theme.border;border-width:Theme.stroke;
+                VerticalLayout {
+                    padding:root.compact ? Theme.small-gap : Theme.profile-inset;spacing:Theme.tight-gap;
+                    HorizontalLayout {
+                        height:Theme.control-height;
+                        Label {text:Locale.text("Динамика","Trend");color:Theme.text;font-weight:Theme.semibold;font-size:Theme.recent-title-size;}
+                        ComboBox {width:Theme.plot-selector;option-label:Locale.text("Показатель","Metric");model:[Locale.text("Процент побед","Win rate"),Locale.text("Матчи","Matches")];current-index:root.rate ? 0 : 1;selected(v)=>{root.rate=self.current-index==0;root.last=-1;}}
+                    }
+                    plot := Rectangle {
+                        vertical-stretch:1;
+                        property <length> step:(self.width - Theme.plot-axis)/max(1,root.points.length);
+                        property <length> span:max(Theme.stroke,self.height - Theme.plot-inset);
+                        property <int> rows-fit: max(1, min(4, floor(self.span / Theme.plot-label)));
+                        property <int> ticks: root.rate ? (self.rows-fit >= 4 ? 4 : self.rows-fit >= 2 ? 2 : 1)
+                            : min(self.rows-fit, max(1, root.series.peak));
+                        if root.points.length==0: Label {text:root.series.loading ? Locale.text("Загружаем…","Loading…") : Locale.text("График появится, когда будут результаты за два интервала.","The chart will appear once two intervals have results.");horizontal-alignment:center;wrap:word-wrap;}
+                        if root.points.length>0: Rectangle {
+                            for n in (plot.ticks+1): Rectangle {
+                                x:Theme.plot-axis;y:Theme.plot-top+n*plot.span/plot.ticks;width:plot.width - Theme.plot-axis;height:Theme.stroke;
+                                for j in floor((plot.width - Theme.plot-axis)/Theme.plot-dash-step): Rectangle {
+                                    x:j*Theme.plot-dash-step; width:Theme.plot-dash;height:Theme.stroke;background:Theme.control-outline;
+                                }
+                            }
+                            for n in (plot.ticks+1): Label {
+                                x:0px;y:Theme.tight-gap+n*plot.span/plot.ticks;width:Theme.plot-axis;height:Theme.plot-label;
+                                text:root.rate ? (100 - n*100/plot.ticks)+"%" : round(root.series.peak*(plot.ticks - n)/plot.ticks)+"";
+                            }
+                        }
+                        for m[i] in root.points: point := Rectangle {
+                            x:Theme.plot-axis+i*plot.step;y:0px;width:plot.step;height:plot.height;
+                            property <length> py:Theme.plot-top+(1 - m.level)*plot.span;
+                            property <bool> link:m.available && m.next-index>i && m.next-index<root.points.length;
+                            property <length> dx:(m.next-index - i)*plot.step;
+                            property <length> next-y:link ? Theme.plot-top+(1 - root.points[m.next-index].level)*plot.span : py;
+                            if self.link: Path {
+                                x:parent.width/2;y:0px;width:parent.dx;height:parent.height;
+                                viewbox-width:parent.dx/Theme.plot-unit;viewbox-height:parent.height/Theme.plot-unit;
+                                fill:@linear-gradient(180deg, Theme.stat-rate.with-alpha(0.28), Theme.stat-rate.with-alpha(0) 88%);
+                                MoveTo {x:0;y:point.py/Theme.plot-unit;}
+                                LineTo {x:point.dx/Theme.plot-unit;y:point.next-y/Theme.plot-unit;}
+                                LineTo {x:point.dx/Theme.plot-unit;y:(Theme.plot-top + plot.span)/Theme.plot-unit;}
+                                LineTo {x:0;y:(Theme.plot-top + plot.span)/Theme.plot-unit;}
+                            }
+                            if self.link: Path {
+                                x:parent.width/2 - Theme.stroke;y:-Theme.stroke;width:parent.dx + Theme.plot-stroke;height:parent.height + Theme.plot-stroke;
+                                viewbox-width:parent.dx/Theme.plot-unit;viewbox-height:parent.height/Theme.plot-unit;
+                                stroke:Theme.stat-rate;stroke-width:Theme.plot-stroke;
+                                MoveTo {x:0;y:point.py/Theme.plot-unit;}
+                                LineTo {x:point.dx/Theme.plot-unit;y:point.next-y/Theme.plot-unit;}
+                            }
+                            target := Action {
+                                property <int> key:10+i*2+(root.rate ? 1 : 0);
+                                property <bool> active:self.hovered || self.has-focus;
+                                accessible-role:button;text:m.hint;enabled:m.available && !root.series.loading;
+                                changed active=>{if self.active {root.hover-key=self.key;root.last=self.key;} else if root.hover-key==self.key {root.hover-key=-1;}}
+                                activate=>{root.open(self.key);}
+                            }
+                            if m.available: Rectangle {
+                                width:target.active ? Theme.plot-point-active : Theme.plot-point;height:self.width;border-radius:self.width/2;
+                                y:parent.py - self.height/2;background:target.active ? Theme.text : Theme.accent;
+                            }
+                            if target.active: Label {y:max(0px,parent.py - Theme.plot-value-offset);height:Theme.profile-status-height;text:m.value;color:Theme.text;horizontal-alignment:center;}
+                            if root.points.length<=7 || mod(i,2)==0 || i==root.points.length - 1: Label {
+                                x:0px;y:parent.height - Theme.plot-label;width:parent.width;height:Theme.plot-label;text:m.title;horizontal-alignment:center;
+                                font-size:root.compact ? Theme.label-size : Theme.caption-size;
+                            }
+                        }
+                    }
+                    if root.points.length>0 && root.interval>=0: HorizontalLayout {
+                        height:root.compact ? Theme.profile-status-height : Theme.plot-details;spacing:Theme.small-gap;
+                        Label {text:root.points[root.interval].hint;color:Theme.stat-rate;font-size:root.compact ? Theme.label-size : Theme.caption-size;}
+
+                    }
+                }
+            }
+            Rectangle {
+                background:Theme.panel;border-width:Theme.stroke;border-color:Theme.border;
+                for item[i] in root.data.insights: insight := Action {
+                    property <length> pad:(root.compact ? Theme.column-gap : Theme.profile-inset) - Theme.stroke;
+                    focus-gap:0px;
+                    x:Theme.stroke; width:parent.width - 2*Theme.stroke;
+                    y:Theme.stroke+i*self.height; height:(parent.height - 2*Theme.stroke)/4;
+                    enabled:item.name!="" && !root.series.loading;text:item.title+" "+item.name+" "+item.steam-id;accessible-role:button;
+                    changed hovered=>{if self.hovered {root.hover-key=-1;}}
+                    changed has-focus=>{if self.has-focus {root.hover-key=-1;}}
+                    activate=>{root.matchup(i);}
+                    Rectangle {
+                        background:parent.hovered || parent.has-focus ? Theme.control-hover : transparent;
+                        HorizontalLayout {
+                            padding-left:insight.pad; padding-right:insight.pad;
+                            spacing:root.compact ? Theme.tight-gap : Theme.small-gap;
+                            for icon in (i>=2 && item.name!="" ? [item.first,item.second] : []): Rectangle {
+                                width:min(parent.height - Theme.small-gap,root.compact ? Theme.insight-icon-small : Theme.insight-icon);
+                                ProfilePortrait {height:parent.width;y:(parent.height - self.height)/2;icon:icon;art:root.art;}
+                            }
+                            VerticalLayout {
+                                alignment:center;
+                                Label {text:item.title; font-size:item.steam-id!="" ? Theme.label-size : Theme.caption-size;}
+                                Label {text:item.name=="" ? "—" : item.name;color:Theme.text;font-weight:Theme.semibold;}
+                                if item.steam-id!="": Label {text:item.steam-id; color:Theme.accent; font-size:Theme.label-size;}
+                            }
+                            if item.name!="" && !root.compact: Label {width:Theme.insight-score; horizontal-alignment:right; text:item.score.wins+" / "+item.score.losses;}
+                            if item.name!="": VerticalLayout {
+                                width:Theme.insight-rate-width;alignment:center;
+                                Label {horizontal-alignment:right;text:item.score.rate;color:Theme.text;font-size:Theme.insight-rate-size;font-weight:Theme.semibold;}
+                                if root.compact: Label {horizontal-alignment:right;text:item.score.wins+" / "+item.score.losses;font-size:Theme.label-size;}
+                            }
+                            if item.name!="": Label {width:Theme.insight-chevron;text:"›";}
+                        }
+                        if i<3: Rectangle {x:insight.pad;width:parent.width - 2*self.x;y:parent.height - Theme.stroke;height:Theme.stroke;background:Theme.border;}
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height:Theme.control-height;spacing:Theme.gap;
+            Text {
+                text:root.hint;horizontal-stretch:1;min-width:0px;
+                vertical-alignment:center;wrap:word-wrap;font-size:Theme.caption-size;
+                color:root.current>=0 ? Theme.accent : Theme.secondary;
+            }
+            for m[i] in root.series.extra: StatButton {
+                visible:m.available && root.current<0;width:self.visible ? Theme.insight-summary : 0px;
+                item:m;slim:true;activate=>{root.open(i+7);}
+            }
+            Button {width:Theme.profile-selector-width;text:Locale.text("Все матчи за период","All matches in period");primary:true; enabled:!root.series.loading && root.series.totals.length>0 && root.series.totals[0].available;clicked=>{root.open(0);}}
+        }
+    }
+}
+
+export struct FighterLine { key:int, name:string, steam-id:string, portrait:int, variation:int, values:[string] }
+export struct FighterTable {
+    source:int, against:bool, column:int, ascending:bool, expanded:int, offset:int, total:int,
+    note:string, rows:[FighterLine], hints:[Suggestion], reveal:int
+}
+
+export component RosterPage inherits Rectangle {
+    in property <FighterTable> table;
+    in property <int> highlight;
+    in property <[image]> art;
+    in property <ProfileTrend> series;
+    in property <string> nick;
+    in-out property <int> last;
+    in-out property <int> cursor;
+    in-out property <bool> suggesting;
+    property <int> current-hint: -1;
+    callback change(int,int);
+    callback back();
+    callback drill(int);
+    callback matchup(int);
+    in-out property <string> search;
+    property <bool> people: table.source==5;
+    property <bool> local: table.source==0 || root.people;
+    property <bool> usage: table.source==4;
+    property <bool> busy: local && series.loading;
+    property <int> capacity:root.table.against || (!root.local && !root.usage) ? 5 : 6;
+    property <int> visible-rows:clamp(floor(body.height/(Theme.control-height + Theme.small-gap)),1,root.capacity);
+    property <length> stride:min(Theme.stats-row,body.height/root.visible-rows);
+    property <bool> hints-open: root.people && root.suggesting && root.table.hints.length>0;
+    property <length> hint-bottom: Theme.control-height + Theme.hint-gap
+        + min(Theme.popup-height,root.table.hints.length*Theme.hint-height + Theme.popup-span);
+    pure function hint-covers(left:length,top:length) -> bool {
+        return root.hints-open && left<Theme.player-popup && top<root.hint-bottom;
+    }
+    property <length> cell: root.width * (usage ? 0.19 : people ? 0.148 : local ? 0.132 : 0.15);
+    property <length> action-width: local ? Theme.stats-actions : 0px;
+    property <length> name-width: root.width - root.action-width - root.cell * (usage ? 3 : 4);
+    vertical-stretch:1;
+    function reset-cursor(){
+        root.last=-1;
+        root.cursor=-1;
+        results.content-y=0px;
+    }
+    function source(i:int) { root.reset-cursor(); root.change(0,i); }
+    function pick(i:int) {
+        root.suggesting=false;
+        root.reset-cursor();
+        root.change(7,i);
+        root.enter();
+    }
+    function select-row(i:int) {
+        if i<0 || i>=root.table.rows.length || root.busy { return; }
+        root.cursor=i;
+        let item=root.table.rows[i];
+        if root.people { root.matchup(item.key); }
+        else if root.local {
+            if mod(item.key,5)!=0 { root.matchup(i); }
+            else { root.last=-1; root.change(2,item.key); }
+        }
+    }
+    function follow(index:int) {
+        if index>=0 && index<root.table.rows.length {
+            body.focus();
+            root.cursor=index;
+            results.ensure-row-visible(index, ScrollBehavior.instant);
+        }
+    }
+    function enter() { root.follow(clamp(root.cursor,0,max(0,root.table.rows.length - 1))); }
+    property <int> reveal: root.table.reveal;
+    function show-family(){
+        let row=root.reveal;
+        if row<0 || row>=root.table.rows.length {return;}
+        root.follow(row);
+        results.content-y=-min(row*root.stride,max(0px,root.table.rows.length*root.stride - body.height));
+    }
+    changed reveal=>{root.show-family();}
+    init=>{
+        if root.cursor>=0 { root.enter(); }
+        else {root.show-family();}
+    }
+
+    VerticalLayout {
+        x:0px; y:0px; width:root.width; height:root.height;
+        spacing:root.height<Theme.profile-compact ? Theme.tight-gap : Theme.column-gap;
+        if (root.local && !root.people) || root.usage: HorizontalLayout {
+            height:Theme.control-height;spacing:Theme.gap;
+            if root.table.against: Button {text:Locale.text("‹ Соперники","‹ Opponents");clicked=>{root.back();}}
+            Label {text:root.usage ? root.table.note : Locale.text("Выберите персонажа, чтобы увидеть его вариации","Select a fighter to see variations");}
+            if !root.table.against: Button {width:Theme.stats-usage;text:root.usage ? Locale.text("К вариациям","Back to variations") : Locale.text("Кем я играю чаще всего","Most played fighters");clicked=>{root.source(root.usage ? 0 : 4);}}
+        }
+        if root.people: HorizontalLayout {
+            height:Theme.control-height; spacing:Theme.gap;
+            Rectangle {
+                width:Theme.stats-search;
+                rival := SearchField {
+                width:parent.width;height:parent.height;text <=> root.search;
+                placeholder-text:Locale.text("Ник или Steam ID","Name or Steam ID");
+                showing:root.suggesting;count:root.table.hints.length;has-results:root.table.total>0;
+                changed cursor-index=>{root.current-hint=self.cursor-index;}
+                dismiss=>{root.suggesting=false;}
+                results=>{root.enter();}
+                choose(i)=>{root.pick(i);}
+                request(typed)=>{
+                    if typed {root.reset-cursor();root.change(6,0);}
+                    root.suggesting=root.table.hints.length>0;
+                    root.current-hint=self.cursor-index;
+                }
+                }
+                // Slint supplies its native clear action while editing.
+                if root.search!="" && !rival.has-focus: Rectangle {
+                    width:Theme.matchup-clear; height:parent.height - 2*Theme.focus-gap;
+                    x:parent.width - self.width - Theme.focus-gap; y:Theme.focus-gap;
+                    background:Theme.control;
+                    ProfileLink {
+                        width:parent.width;height:parent.height;text:"×";
+                        accessible-label:Locale.text("Очистить поиск соперника","Clear opponent search");
+                        activate=>{root.search="";root.suggesting=false;root.reset-cursor();root.change(6,0);rival.focus();}
+                    }
+                }
+            }
+            Label {text:Locale.text("Выберите соперника, чтобы сравнить результаты","Select an opponent to compare results");}
+        }
+        if root.table.against: HorizontalLayout {
+            height:Theme.control-height; spacing:Theme.gap;
+            Label {text:root.table.note; font-size:Theme.body-size; color:Theme.text;}
+            Button {width:Theme.stats-show-all; text:Locale.text("Все матчи ›","All matches ›"); enabled:!root.busy;clicked=>{root.last=0;root.drill(0);}}
+        }
+        if !root.local && !root.usage: Label {
+            height:Theme.summary-title-height;
+            text:Locale.text("Игра считает матчи по бойцам отдельно. Их сумма может отличаться от общего итога.","MKX tracks each fighter separately. Their match counts may not add up to your total.");
+        }
+        Rectangle {
+            height:Theme.control-height; background:Theme.table-title;
+            Label { x:Theme.outer-gap; width:root.name-width - Theme.outer-gap; text:root.people ? Locale.text("Соперник","Opponent") : root.table.against ? Locale.text("Мой персонаж","My fighter") : Locale.text("Персонаж","Fighter"); }
+            if !root.usage: Rectangle {
+                x:root.name-width; width:4 * root.cell;
+                for title[i] in [Locale.text("Матчи","Matches"),Locale.text("Победы","Wins"),Locale.text("Поражения","Losses"),Locale.text("% побед","Win rate")]: ProfileLink {
+                    x:i * root.cell + Theme.tight-gap/2; width:root.cell - Theme.tight-gap;
+                    height:parent.height;
+                    visible:!root.hint-covers(root.name-width + i * root.cell,0px);
+                    text:title + (root.table.column==i ? (root.table.ascending ? " ↑" : " ↓") : " ↕");
+                    highlighted:root.table.column==i;
+                    activate=>{root.reset-cursor();root.change(1,i);}
+                }
+            }
+            if root.usage: Rectangle {
+                x:root.name-width; width:3 * root.cell;
+                for title[i] in [Locale.text("Лаунчер","Launcher"),"MKX",Locale.text("Максимум","Maximum")]: Label {
+                    x:i * root.cell; width:root.cell; horizontal-alignment:center; text:title;
+                }
+            }
+        }
+        body := FocusScope {
+            vertical-stretch:1;
+            key-pressed(event)=>{
+                if !root.local && event.text==Key.Return {return reject;}
+                if root.suggesting || root.busy || root.table.total==0 || Theme.dialog-active {return reject;}
+                let n = root.table.rows.length;
+                if event.text==Key.DownArrow { root.follow(min(n - 1,root.cursor + 1));return accept; }
+                if event.text==Key.UpArrow { root.follow(max(0,root.cursor - 1));return accept; }
+                if event.text==Key.Home {root.follow(0);return accept;}
+                if event.text==Key.End {root.follow(n - 1);return accept;}
+                if event.text==Key.PageUp {root.follow(max(0,root.cursor - root.visible-rows));return accept;}
+                if event.text==Key.PageDown {root.follow(min(n - 1,max(0,root.cursor) + root.visible-rows));return accept;}
+                if event.text==Key.Return && !event.repeat && root.cursor>=0 {root.select-row(root.cursor); return accept;}
+                return reject;
+            }
+            if root.busy || root.table.total==0: Label {
+                text:root.busy ? Locale.text("Считаем результаты…","Loading results…") : root.table.against ? Locale.text("Персонажи не определены","No known fighters") : root.table.note;
+                horizontal-alignment:center;
+            }
+            // Keep visibility on the list. A wrapper on each repeated row
+            // corrupts the height estimate while ListView recycles rows.
+            results := ListView {
+                visible: !root.busy;
+                width:parent.width;height:parent.height;
+                horizontal-scrollbar-policy:always-off;
+                for m[i] in root.table.rows: Rectangle {
+                property <bool> child:!root.people && mod(m.key,5)!=0;
+                property <length> row-top:body.y + i * root.stride + results.content-y;
+                property <length> inset: self.child ? Theme.stats-indent : root.local ? Theme.stats-expander : Theme.outer-gap;
+                height:root.stride;
+                width:results.visible-width;
+                property <bool> highlighted:(root.usage && root.highlight>0 && m.portrait==root.highlight) || (body.has-focus && root.cursor==i);
+                background:self.highlighted ? Theme.row-selected : target.hovered ? Theme.control-hover : mod(i,2)==0 ? Theme.table-dark : Theme.panel;
+                if self.highlighted: Rectangle {x:0px;y:0px;width:Theme.plot-stroke;height:parent.height;background:Theme.stat-rate;}
+                Rectangle {height:Theme.stroke;y:parent.height - Theme.stroke;background:Theme.table-line;}
+                if !root.local: TouchArea {
+                    clicked=>{root.follow(i);}
+                }
+                target := Action {
+                    x:0px; y:0px; width:root.name-width; height:parent.height;
+                    enabled:root.local && !root.busy;
+                    text:m.name + (m.steam-id == "" ? "" : " " + m.steam-id); accessible-role:button;
+                    property <bool> reveal: root.last == 0 - m.key && root.local && !root.busy && root.table.expanded==m.key;
+                    init=>{if self.reveal {self.focus();}}
+                    changed reveal=>{if self.reveal {self.focus();}}
+                    changed has-focus=>{if self.has-focus {root.cursor=i;}}
+                    activate=>{body.focus();root.select-row(i);}
+                    if self.enabled && !root.people && !parent.child: Label { x:0px; width:Theme.stats-expander; text:root.table.expanded==m.key ? "−" : "+"; horizontal-alignment:center; color:Theme.text; font-size:Theme.body-size; }
+                }
+                if root.usage: Label {x:0px;width:Theme.stats-rank;text:""+(i+1);horizontal-alignment:center;}
+                face := ProfilePortrait {
+                    visible:!root.people; x:root.usage ? Theme.stats-rank : parent.inset; height:min(Theme.portrait-size,parent.height - (parent.height<Theme.control-height ? 4*Theme.stroke : Theme.tight-gap)); art:root.art;
+                    icon:m.portrait; variation:parent.child ? m.variation : 0;
+                }
+                VerticalLayout {
+                    property <bool> child: parent.child;
+                    // Hide the whole name when the popup would leave just its ID exposed.
+                    visible: !root.hint-covers(0px,parent.row-top);
+                    x:root.people ? Theme.outer-gap : face.x + face.width + Theme.gap;
+                    width:root.name-width - self.x - Theme.tight-gap;
+                    height:parent.height;
+                    alignment:center;
+                    Label {
+                        text:m.name; font-size:parent.child ? Theme.caption-size : Theme.body-size;
+                        font-weight:parent.child || root.people ? Theme.regular : Theme.semibold;
+                        color:target.hovered ? Theme.accent : parent.child ? Theme.secondary : Theme.text;
+                    }
+                    if m.steam-id!="": Label {text:m.steam-id; color:Theme.accent; font-size:Theme.caption-size;}
+                }
+                for v[j] in m.values: Label {
+                    x:root.name-width + j * root.cell; width:root.cell; visible:(!root.usage || j<3) && !root.hint-covers(self.x,parent.row-top);
+                    text:v; horizontal-alignment:center; font-size:Theme.body-size;
+                    color:root.usage ? (j==2 ? Theme.stat-rate : Theme.secondary) : j==1 ? Theme.stat-win : j==2 ? Theme.stat-loss : j==3 ? Theme.stat-rate : Theme.text;
+                }
+                if root.local: Action {
+                    accessible-role:button;
+                    height:min(Theme.control-height,parent.height - Theme.stats-action-gap); width:Theme.stats-action; x:parent.width - root.action-width + Theme.small-gap;
+                    accessible-label:Locale.text("Матчапы","Matchups")+" / "+m.name + (m.steam-id == "" ? "" : " " + m.steam-id);
+                    enabled:!root.busy;
+                    changed has-focus=>{if self.has-focus {root.cursor=i;}}
+                    activate=>{root.cursor=i;root.matchup(root.people ? m.key : i);}
+                    Path {
+                        width:Theme.matchup-icon; height:Theme.matchup-icon; x:(parent.width - self.width)/2; y:(parent.height - self.height)/2;
+                        viewbox-width:24; viewbox-height:24; fill:transparent; stroke:parent.hovered || parent.has-focus ? Theme.stat-rate : Theme.secondary; stroke-width:Theme.matchup-stroke;
+                        commands:"M 3 3 L 7 4 L 18 16 L 16 18 L 4 7 Z M 13 20 L 20 13 M 17 17 L 21 21 M 14 9 L 17 4 L 21 3 L 20 7 L 15 11 M 9 13 L 6 16 L 8 18 L 11 15 M 4 13 L 11 20 M 7 17 L 3 21";
+                    }
+                }
+                if root.local: ProfileLink {
+                    height:min(Theme.control-height,parent.height - Theme.stats-action-gap); x:parent.width - Theme.stats-matches - Theme.outer-gap; width:Theme.stats-matches;
+                    text:Locale.text("Показать матчи","Show matches"); enabled:!root.busy;
+                    changed has-focus=>{if self.has-focus {root.cursor=i;}}
+                    init=>{if root.last==m.key {self.focus();}}
+                    activate=>{root.cursor=i;root.last=m.key;root.drill(m.key);}
+                }
+            }
+        }
+        }
+    }
+    if root.hints-open: SuggestionList {
+        x:0px; y:Theme.control-height + Theme.hint-gap;
+        width:min(Theme.player-popup,root.width);
+        available-height:root.height - self.y;
+        active-hint:root.current-hint; hints:root.table.hints; art:root.art;
+        choose(i)=>{root.pick(i);}
+    }
+}
+
+export struct DuelPair { mine:ProfileFighter, theirs:ProfileFighter, score:ProfileScore }
+export struct MatrixCell { rate:string,record:string,tone:int }
+export struct MatrixData {open:bool,start:int,total:int,rows:[ProfileFighter],columns:[ProfileFighter],cells:[MatrixCell]}
+export struct DuelData {
+    steam-id:string, grid:MatrixData, nested:bool, detail:bool,
+    labels:[ProfileFighter], field:int, search:string, total:int,
+    choices:[Suggestion], pairs:[DuelPair], score:ProfileScore, available:bool, note:string
+}
+
+component PickAction inherits Action {
+    in property <string> steam-id;
+    in property <ProfileFighter> fighter;
+    in property <[image]> art;
+    in property <bool> face;
+    accessible-role:button;
+    Rectangle {
+        background:root.hovered ? Theme.row-alt : Theme.panel;
+        border-width:Theme.stroke; border-color:root.hovered ? Theme.text : Theme.border;
+        photo := ProfilePortrait {
+            visible:root.face; height:parent.height - 2 * Theme.tight-gap; x:Theme.tight-gap;
+            art:root.art; icon:root.fighter.portrait; variation:root.fighter.variation;
+        }
+        VerticalLayout {
+            x:root.face ? photo.width+2 * Theme.tight-gap : Theme.gap;
+            width:parent.width - self.x - (root.fighter.name=="" ? Theme.gap : Theme.matchup-clear);
+            height:parent.height;
+            alignment:center;
+            Label {text:root.text; color:root.fighter.name=="" ? Theme.muted : Theme.text; font-size:root.steam-id=="" ? Theme.body-size : Theme.caption-size;}
+            if root.steam-id!="": Label {text:root.steam-id; color:Theme.accent; font-size:Theme.label-size;}
+        }
+    }
+}
+
+export component DuelPage inherits Rectangle {
+    in property <DuelData> data;
+    in property <ProfileTrend> series;
+    in property <[image]> art;
+    callback back();
+    callback change(int,string);
+    callback drill();
+    property <bool> compact:root.height<Theme.overview-compact;
+    property <[string]> titles:[Locale.text("Мой персонаж","My fighter"),Locale.text("Персонаж соперника","Opponent’s fighter"),Locale.text("Соперник","Opponent")];
+    property <bool> picking:data.field>0;
+    property <length> pad:compact ? Theme.tight-gap : Theme.profile-inset;
+    property <length> field-width:(root.width - 4 * root.pad)/3;
+    property <length> popup-width: root.data.total==0 ? root.field-width
+        : min(root.width - 2 * root.pad, root.data.field==3 ? Theme.player-popup : Theme.fighter-popup);
+    property <length> popup-left:min(root.field-x,root.width - root.pad - root.popup-width);
+    property <length> field-y:root.pad + Theme.matchup-title + Theme.tight-gap;
+    property <length> field-x:root.pad + (root.field-width + root.pad) * (root.data.field - 1);
+    property <[string]> hints:[Locale.text("Мой персонаж или вариация","My fighter or variation"),Locale.text("Персонаж или вариация соперника","Opponent’s fighter or variation"),Locale.text("Ник или Steam ID","Name or Steam ID")];
+    vertical-stretch:1;
+    VerticalLayout {
+        x:0px; y:0px; width:root.width; height:root.height; spacing:root.compact ? Theme.tight-gap : Theme.profile-gap;
+        Rectangle {
+            height:root.field-y + Theme.control-height + root.pad;
+            background:Theme.panel;border-width:Theme.stroke;border-color:Theme.border;
+            Label {x:root.pad;y:root.pad;width:parent.width - 2*root.pad;height:Theme.matchup-title;text:Locale.text("Поиск матчапа","Find a matchup");color:Theme.text;font-weight:Theme.semibold;font-size:Theme.body-size;}
+            for f[i] in root.data.labels: Rectangle {
+                x:root.pad + i*(root.field-width + root.pad); y:root.pad;
+                width:root.field-width; height:parent.height - 2*root.pad;
+                PickAction {
+                    property <bool> editing:root.data.field==i+1;
+                    changed editing=>{if !self.editing && root.data.field==0 {self.focus();}}
+                    x:0px;y:root.field-y - root.pad;
+                    width:parent.width;height:Theme.control-height;
+                    face:i<2 && f.name!=""; art:root.art; fighter:f;
+                    enabled:!root.series.loading;
+                    text:f.name=="" ? root.hints[i] : f.name;
+                    steam-id:i==2 ? root.data.steam-id : "";
+                    accessible-label:root.titles[i]+" / "+self.text+" "+self.steam-id;
+                    activate=>{root.change(i+1,"");}
+                }
+                if f.name!="": ProfileLink {
+                    x:parent.width - self.width; y:root.field-y - root.pad;
+                    width:Theme.matchup-clear; height:Theme.control-height;
+                    text:"×"; accessible-label:Locale.text("Очистить","Clear")+" / "+root.titles[i];activate=>{root.change(i+4,"");}
+                }
+            }
+        }
+        Rectangle {
+            height:root.compact ? Theme.matchup-summary-small : Theme.overview-strip;
+            background:@linear-gradient(105deg,Theme.overview-tint,Theme.panel);
+            border-width:Theme.stroke;border-color:Theme.border;
+            if root.series.loading || (!root.data.available && !root.picking): Label {
+                text:root.series.loading ? Locale.text("Считаем результаты…","Loading results…") : root.data.note; horizontal-alignment:center;
+            }
+            if (root.data.available || root.picking) && !root.series.loading: Summary {
+                score:root.data.score;
+                popup-left:root.popup-left;
+                popup-width:root.picking ? root.popup-width : 0px;
+            }
+        }
+        ProfileMatches {@children}
+        HorizontalLayout {
+            height:Theme.control-height; spacing:Theme.gap;
+            if root.data.nested: Button {width:Theme.matrix-back;text:Locale.text("‹ Назад","‹ Back");clicked=>{root.back();}}
+            Label {text:root.data.available ? Locale.text("До 10 последних матчей","Up to 10 recent matches") : "";}
+            Button {width:Theme.profile-selector-width;primary:true;text:Locale.text("Показать все матчи","Show all matches");enabled:root.data.available && !root.series.loading && !root.picking;clicked=>{root.drill();}}
+        }
+    }
+    if root.picking: Rectangle {
+        TouchArea {
+            clicked=>{root.change(11,"");}
+            scroll-event=>{return accept;}
+        }
+        Rectangle {x:root.field-x;y:root.field-y;width:root.field-width;height:Theme.control-height;background:Theme.panel;}
+        entry := SearchField {
+            x:root.field-x; y:root.field-y; width:root.field-width;height:Theme.control-height;
+            init=>{self.focus();}
+            text:root.data.search; placeholder-text:root.hints[root.data.field - 1];
+            showing:true;dismiss-on-blur:false;count:root.data.choices.length;
+            request(typed)=>{if typed {root.change(14,self.text);}}
+            dismiss=>{root.change(11,"");}
+            choose(n)=>{root.change(17,""+n);}
+        }
+        if root.data.total==0: Rectangle {
+            x:root.field-x; y:root.field-y + Theme.control-height + Theme.hint-gap;
+            width:root.field-width; height:Theme.hint-height;
+            background:Theme.panel; border-width:Theme.stroke;border-color:Theme.accent-muted;
+            Text {
+                x:Theme.small-gap;width:parent.width - 2 * Theme.small-gap;
+                text:root.data.note;vertical-alignment:center;horizontal-alignment:center;
+                wrap:word-wrap;color:Theme.secondary;font-size:Theme.caption-size;
+            }
+        }
+        if root.data.total>0: SuggestionList {
+            x:root.popup-left;
+            y:root.field-y + Theme.control-height + Theme.hint-gap;
+            width:root.popup-width;
+            hints:root.data.choices;art:root.art;active-hint:entry.cursor-index;
+            available-height:root.height - self.y - Theme.small-gap;
+            choose(n)=>{root.change(17,""+n);}
+        }
+    }
+}
+
+export component MatrixPage inherits FocusScope {
+    in property <MatrixData> data;
+    in property <bool> nested;
+    in property <ProfileTrend> series;
+    in property <[image]> art;
+    in property <string> note;
+    in-out property <int> cursor-row;
+    in-out property <int> cursor-col;
+    in-out property <int> first;
+    callback change(int);
+    callback back();
+    property <int> n:data.columns.length;
+    property <int> m:data.rows.length;
+    property <length> title:compact ? Theme.matrix-title-small : Theme.matrix-title;
+    property <int> visible-count:clamp(floor((root.height - Theme.control-height - title - Theme.tight-gap) / Theme.matrix-row-min),1,6);
+    property <int> start:clamp(first,0,max(0,m - visible-count));
+    property <int> r:clamp(cursor-row,0,max(0,m - 1));
+    property <int> c:clamp(cursor-col,0,max(0,n - 1));
+    property <bool> compact:root.height<Theme.profile-compact;
+    property <bool> busy:series.loading;
+    property <length> lead: min(Theme.matrix-lead,root.width * 0.21);
+    property <length> step:(root.width - lead)/max(1,root.n);
+    property <bool> overflow-rows: m>visible-count;
+    property <length> stride:min(Theme.matrix-stride,body.height/visible-count);
+    property <[color]> tones:[Theme.matrix-empty,Theme.matrix-neutral,Theme.matrix-neutral,Theme.matrix-poor,Theme.matrix-negative,Theme.matrix-even,Theme.matrix-positive,Theme.matrix-great];
+    vertical-stretch:1;
+    init=>{self.focus();}
+    changed visible-count=>{root.first=clamp(root.start,max(0,root.r - root.visible-count + 1),root.r);}
+    function move-to(a:int,b:int){
+        root.cursor-row=clamp(a,0,max(0,m - 1));root.cursor-col=clamp(b,0,max(0,n - 1));
+        root.first=clamp(root.start,max(0,root.cursor-row - root.visible-count + 1),root.cursor-row);
+        root.focus();
+    }
+    function page(next:bool){
+        if !root.busy && (next ? root.data.start+root.n<root.data.total : root.data.start>0) {
+            root.change(next ? 42 : 41);root.focus();
+        }
+    }
+    function scroll(d:int){
+        root.first=clamp(root.start+d,0,max(0,m - visible-count));
+        root.cursor-row=clamp(root.r,root.start,root.start+root.visible-count - 1);
+        root.focus();
+    }
+    function choose(a:int,b:int){
+        if !root.busy && root.n>0 && a<root.m && b<root.n && root.data.cells[a*root.n+b].tone>0 {
+            root.cursor-row=a;root.cursor-col=b;root.change(200+a*7+b);
+        }
+    }
+    key-pressed(event)=>{
+        if Theme.dialog-active {return reject;}
+        if event.text==Key.PageUp || event.text==Key.PageDown {root.page(event.text==Key.PageDown);return accept;}
+        if event.text==Key.Escape {root.back();return accept;}
+        if root.busy || root.n==0 {return reject;}
+        if event.text==Key.DownArrow {root.move-to(root.r+1,root.c);return accept;}
+        if event.text==Key.UpArrow {root.move-to(root.r - 1,root.c);return accept;}
+        if event.text==Key.LeftArrow {
+            if root.c==0 && root.data.start>0 {root.page(false);root.move-to(root.r,root.n - 1);}
+            else {root.move-to(root.r,root.c - 1);}
+            return accept;
+        }
+        if event.text==Key.RightArrow {
+            if root.c+1==root.n && root.data.start+root.n<root.data.total {root.page(true);root.move-to(root.r,0);}
+            else {root.move-to(root.r,root.c+1);}
+            return accept;
+        }
+        if event.text==Key.Home {root.move-to(0,root.c);return accept;}
+        if event.text==Key.End {root.move-to(root.m - 1,root.c);return accept;}
+        if event.text==Key.Return || event.text==Key.Space {if !event.repeat {root.choose(root.r,root.c);}return accept;}
+        return reject;
+    }
+    VerticalLayout {
+        x:0px;y:0px;width:root.width;height:root.height;
+        spacing:0px;
+        if root.nested && (root.n==0 || root.busy): HorizontalLayout {
+            height:Theme.control-height;
+            ProfileLink {width:Theme.matrix-back;text:Locale.text("‹ Назад","‹ Back");activate=>{root.back();}}
+            Rectangle {horizontal-stretch:1;}
+        }
+        HorizontalLayout {
+            visible:root.n>0 && !root.busy;
+            height:self.visible ? Theme.control-height : 0px;spacing:Theme.gap;
+            if root.nested: ProfileLink {width:Theme.matrix-back;text:Locale.text("‹ Назад","‹ Back");activate=>{root.back();}}
+            Label {
+                horizontal-stretch:1;
+                text:Locale.text("% побед · Победы / Поражения · Цвет от 30 матчей с победителем","Win rate · Wins / Losses · Color from 30 decided matches");
+                font-size:root.compact ? Theme.label-size : Theme.caption-size;
+            }
+            Rectangle {
+                width:Theme.matrix-swatch-width;
+                Rectangle {
+                    height:Theme.matrix-swatch-height;
+                    border-radius:self.height/2;
+                    background:@linear-gradient(90deg,Theme.matrix-poor,Theme.matrix-negative,Theme.matrix-even,Theme.matrix-positive,Theme.matrix-great);
+                }
+            }
+            Rectangle {horizontal-stretch:1;}
+            Label {width:Theme.matrix-hint;text:"PgUp / PgDn";horizontal-alignment:center;}
+            Button {width:Theme.matrix-page;text:"‹";accessible-label:Locale.text("Предыдущие столбцы","Previous columns");enabled:root.data.start>0 && !root.busy;clicked=>{root.page(false);}}
+            Label {width:Theme.matrix-columns;text:root.n==0 ? "—" : (root.data.start+1)+"–"+(root.data.start+root.n)+" / "+root.data.total;horizontal-alignment:center;}
+            Button {width:Theme.matrix-page;text:"›";accessible-label:Locale.text("Следующие столбцы","Next columns"); enabled:root.data.start+root.n<root.data.total && !root.busy;clicked=>{root.page(true);}}
+        }
+        Rectangle {
+            height:root.n>0 && !root.busy ? Theme.tight-gap : 0px;
+        }
+        Rectangle {
+            visible:root.n>0 && !root.busy;
+            height:self.visible ? root.title : 0px;
+            background:Theme.table-title;
+            Label {
+                width:root.lead - Theme.small-gap; x:Theme.small-gap; y:0px;
+                height:root.overflow-rows ? parent.height - Theme.matrix-scroll : parent.height;
+                text:Locale.text("Я / Соперник","Me / Opponent");
+            }
+            if root.overflow-rows: HorizontalLayout {
+                x:Theme.small-gap;y:parent.height - Theme.matrix-scroll;width:root.lead - 2*Theme.small-gap;height:Theme.matrix-scroll;
+                ProfileLink {width:Theme.matrix-scroll;text:"↑";accessible-label:Locale.text("Строкой выше","Scroll up");enabled:root.start>0;activate=>{root.scroll(-1);}}
+                Label {horizontal-alignment:center;text:(root.start+1)+"–"+min(root.m,root.start+root.visible-count)+" / "+root.m;}
+                ProfileLink {width:Theme.matrix-scroll;text:"↓";accessible-label:Locale.text("Строкой ниже","Scroll down");enabled:root.start+root.visible-count<root.m;activate=>{root.scroll(1);}}
+            }
+            for f[j] in root.data.columns: Rectangle {
+                x:root.lead+j*root.step + Theme.matrix-gap; width:root.step - 2*Theme.matrix-gap;
+                ProfilePortrait {y:Theme.hint-gap; height:parent.height - Theme.matrix-caption; art:root.art; icon:f.portrait;}
+                Label {height:Theme.matrix-label; y:parent.height - Theme.matrix-label; text:f.name; horizontal-alignment:center;color:j==root.c ? Theme.accent : Theme.secondary;font-size:Theme.label-size;}
+            }
+        }
+        body := Rectangle {
+            vertical-stretch:1;
+            if root.n==0 || root.busy: Label {
+                text:root.series.loading ? Locale.text("Считаем результаты…","Loading results…") : root.note;
+                horizontal-alignment:center;
+            }
+            if root.n>0 && !root.busy: TouchArea {
+                scroll-event(e)=>{
+                    if abs(e.delta-x)>abs(e.delta-y) {root.page(e.delta-x<0px);}
+                    else if e.delta-y!=0px {root.scroll(e.delta-y<0px ? 1 : -1);}
+                    return accept;
+                }
+                for slot in [0,1,2,3,4,5]: Rectangle {
+                    property <int> index:root.start+slot;
+                    visible:slot<root.visible-count && self.index<root.m;
+                    y:root.stride*slot; height:root.stride; width:root.width;
+                    background:mod(self.index,2)==0 ? Theme.table-dark : Theme.panel;
+                    Rectangle {y:parent.height - Theme.stroke;height:Theme.stroke;background:Theme.table-line;}
+                    if slot<root.visible-count && root.start+slot<root.m: Rectangle {
+                        property <int> idx:root.start+slot;
+                        face := ProfilePortrait {height:min(Theme.control-height,parent.height - Theme.small-gap); x:Theme.small-gap;icon:root.data.rows[parent.idx].portrait;art:root.art;}
+                        Label {x:face.x+face.width+Theme.small-gap;width:root.lead - self.x - Theme.small-gap; text:root.data.rows[parent.idx].name;color:root.r==parent.idx ? Theme.accent : Theme.text;}
+                        for fighter[j] in root.data.columns: tile := Action {
+                            property <int> a:root.start+slot;
+                            property <MatrixCell> cell:root.data.cells[self.a*root.n+j];
+                            property <bool> selected:self.a==root.r && j==root.c;
+                            x:root.lead+j*root.step + Theme.matrix-gap;width:root.step - 2*Theme.matrix-gap;height:parent.height - Theme.matrix-gap;
+                            enabled:self.cell.tone!=0;accessible-role:button;
+                            text:root.data.rows[self.a].name+" vs "+fighter.name+"   "+self.cell.rate+"   "+self.cell.record;
+                            activate=>{root.choose(self.a,j);}
+                            Rectangle {
+                                background:root.tones[parent.cell.tone];border-width:Theme.stroke;border-radius:Theme.matrix-radius;
+                                border-color:parent.hovered ? Theme.text : parent.selected ? Theme.accent : transparent;
+                                VerticalLayout {
+                                    alignment:center;
+                                    Label {text:tile.cell.rate;horizontal-alignment:center;font-size:Theme.caption-size;font-weight:tile.cell.tone<2 ? 400 : Theme.semibold;color:tile.cell.tone<2 ? Theme.matrix-quiet : Theme.text;}
+                                    if tile.cell.tone>0: Label {text:tile.cell.record;horizontal-alignment:center;font-size:Theme.label-size;color:tile.cell.tone<2 ? Theme.matrix-quiet : Theme.text;}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

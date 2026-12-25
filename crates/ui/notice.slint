@@ -1,0 +1,66 @@
+import { Theme } from "theme.slint";
+import { Action } from "controls.slint";
+import { Locale } from "matches.slint";
+import { ScrollView } from "std-widgets.slint";
+
+export enum NoticeKind { info, success, warning, playback-cancelled }
+
+export component DismissButton inherits Action {
+    width: Theme.control-height;
+    height: self.width;
+    accessible-role: button;
+    text: Locale.text("Скрыть уведомление", "Dismiss notification");
+    Image {
+        width: Theme.icon-size;
+        height: self.width;
+        colorize: parent.hovered ? Theme.text : Theme.secondary;
+        source: @image-url("close.svg");
+    }
+}
+
+export component Notice inherits Rectangle {
+    in property <string> message;
+    in property <bool> in-dialog;
+    in property <NoticeKind> kind;
+    callback dismissed();
+    out property <bool> engaged: hover.has-hover || close.hovered || close.has-focus;
+    hover := TouchArea {}
+    horizontal-stretch: 1;
+    height: min(Theme.notice-limit, max(Theme.control-height, body.preferred-height + 2 * Theme.tight-gap));
+    background: message == "" ? transparent : Theme.panel;
+    border-radius: Theme.panel-radius;
+    changed message => { view.content-y = 0px; }
+
+    if root.message != "": Image {
+        x: Theme.small-gap;
+        width: Theme.icon-size;
+        height: self.width;
+        source: root.kind == NoticeKind.warning ? @image-url("warning.svg")
+            : root.kind == NoticeKind.success ? @image-url("check.svg") : @image-url("info.svg");
+        colorize: root.kind == NoticeKind.warning ? Theme.gold
+            : root.kind == NoticeKind.success ? Theme.win : Theme.accent;
+    }
+    view := ScrollView {
+        x: Theme.icon-size + 2 * Theme.small-gap;
+        width: max(0px, parent.width - self.x - Theme.control-height);
+        height: min(parent.height - 2 * Theme.tight-gap, body.preferred-height);
+        content-width: self.width;
+        content-height: body.preferred-height;
+        body := Text {
+            accessible-live-region: root.message == "" ? off : polite;
+            x: 0px;
+            y: 0px;
+            width: max(0px, view.width - Theme.notice-scroll-gap);
+            height: self.preferred-height;
+            text: root.message;
+            font-size: Theme.caption-size;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+    }
+    close := DismissButton {
+        dialog-action: root.in-dialog;
+        x: parent.width - self.width;
+        activate => { root.dismissed(); }
+    }
+}

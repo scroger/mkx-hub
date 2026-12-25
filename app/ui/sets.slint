@@ -1,0 +1,229 @@
+import { Button } from "../../crates/ui/controls.slint";
+import { MatchRow, MatchFooter, MatchLine, MatchCard, MatchItem, PlayerCell, Score, Locale } from "../../crates/ui/matches.slint";
+import { Theme } from "../../crates/ui/theme.slint";
+import { Portrait } from "../../crates/ui/portrait.slint";
+import { ListView, Slider, LineEdit } from "std-widgets.slint";
+
+export struct SetStat { name:string, portrait:int, games:int, wins:int }
+component Cmd inherits Button { dialog-action: true; }
+component Label inherits Text { color: Theme.text; vertical-alignment: center; overflow: elide; }
+component Surface inherits Rectangle {
+    background: Theme.panel;
+    border-color: Theme.panel-outline;
+    border-width: Theme.stroke;
+    border-radius: Theme.control-radius;
+}
+component Stats inherits VerticalLayout {
+    in property <[SetStat]> items;
+    in property <[image]> art;
+    in property <string> nick;
+    in property <bool> won;
+    HorizontalLayout {
+        height: Theme.control-height; spacing: Theme.gap;
+        Label { text: root.nick; color: root.won ? Theme.gold : Theme.text; horizontal-stretch: 1; }
+        Label { text: Locale.text("Победы","Wins"); width: Theme.set-stat-width; horizontal-alignment: center; color: Theme.secondary; }
+        Label { text: Locale.text("Матчи","Matches"); width: Theme.set-stat-width; horizontal-alignment: center; color: Theme.secondary; }
+    }
+    ListView {
+        horizontal-scrollbar-policy: always-off;
+        for f[i] in root.items: Rectangle {
+            height: Theme.set-stat-height;
+            background: Math.mod(i,2)==0 ? Theme.row-alt : Theme.background;
+            HorizontalLayout {
+                padding-left: Theme.gap; spacing: Theme.gap;
+                Portrait { width: Theme.set-stat-portrait; portrait: f.portrait; art: root.art; }
+                Label { text: f.name; horizontal-stretch: 1; }
+                Label { text: f.wins; width: Theme.set-stat-width; horizontal-alignment: center; }
+                Label { text: f.games; width: Theme.set-stat-width; horizontal-alignment: center; }
+            }
+        }
+    }
+}
+export component SetWindow inherits Rectangle {
+    in property <[image]> art;
+    in property <MatchItem> head;
+    in property <[MatchItem]> items;
+    in property <[SetStat]> left-stats;
+    in property <[SetStat]> right-stats;
+    in property <int> at;
+    in property <int> start;
+    in property <int> count;
+    in property <bool> all;
+    in property <bool> busy;
+    in property <bool> ready;
+    in property <string> pending-key;
+    in property <string> playing-key;
+    in property <int> outcome;
+    in-out property <int> layer;
+    callback close();
+    callback toggle();
+    callback go(int);
+    callback find-number(int);
+    callback star();
+    callback remove();
+    callback restore();
+    callback watch();
+    callback share();
+    property <int> visible-rows: clamp(floor((self.height - (root.long ? Theme.set-long-reserved : Theme.set-reserved))/Theme.row-height), 2, 6);
+    property <int> first: clamp(at - start - floor(visible-rows / 2), 0, max(0,items.length - visible-rows));
+    property <bool> long: count > 9;
+    property <MatchItem> current: items[at - start];
+    property <bool> playable: current.status == "" && !busy;
+    changed layer => {
+        if self.layer == 0 {
+            keys.focus();
+        }
+    }
+    keys := FocusScope {
+        enabled: root.layer == 0;
+        init => {self.focus();}
+        key-pressed(event) => {
+            if event.text == Key.Return {if !event.repeat {root.layer=1;} return accept;}
+            if event.text=="f" || event.text=="F" {root.layer=2;return accept;}
+            if event.text == Key.Home {root.go(0);return accept;}
+            if event.text == Key.End {root.go(root.count - 1);return accept;}
+            if event.text == Key.UpArrow || event.text == Key.LeftArrow {root.go(root.at - 1);return accept;}
+            if event.text == Key.DownArrow || event.text == Key.RightArrow {root.go(root.at + 1);return accept;}
+            if event.text == Key.PageUp {root.go(root.at - 9);return accept;}
+            if event.text == Key.PageDown {root.go(root.at + 9);return accept;}
+            if event.text == Key.Space && root.playable {if !event.repeat {root.star();} return accept;}
+            return reject;
+        }
+        Surface {
+            width: min(parent.width - Theme.set-span, Theme.set-limit);
+            height: min(parent.height - Theme.set-vspan, Theme.set-fixed + (root.long ? Theme.set-scrubber : 0px) + min(root.visible-rows,root.items.length)*Theme.row-height);
+            VerticalLayout {
+                padding: Theme.set-padding; spacing: Theme.gap;
+                HorizontalLayout {
+                    height: Theme.control-height; spacing: Theme.gap;
+                    Label { text: Locale.text("Матчи сета", "Set matches"); font-weight: Theme.semibold; }
+                    Label { text: Locale.day-label(root.head.day) + "   " + root.head.clock; horizontal-stretch: 1; color: Theme.secondary; }
+                    Label { text: root.head.status; color: Theme.search-hit; }
+                    if root.head.status != "": Cmd { text: root.all ? Locale.text("Только найденные","Found only") : Locale.text("Все матчи","All matches"); clicked => {root.toggle();keys.focus();} }
+                    Cmd { text: "×"; accessible-label: Locale.text("Закрыть сет","Close set"); clicked => { root.close(); } }
+                }
+                Rectangle {
+                    height: Theme.set-heading;
+                    Score { width: Theme.result-width; item: root.head; }
+                    for p[i] in [root.head.p1,root.head.p2]: PlayerCell {
+                        width: (parent.width - Theme.result-width)/2 - Theme.column-gap;
+                        x: i==0 ? 0px : parent.width - self.width;
+                        left-side: i==0; group: true; art: root.art; player: p;
+                        Rectangle {
+                            border-width: Theme.stroke;
+                            border-color: player-hover.has-hover ? Theme.search-hit : transparent;
+                            border-radius: Theme.panel-radius;
+                        }
+                        player-hover := TouchArea {
+                            mouse-cursor: pointer;
+                            accessible-role:button;
+                            accessible-label: Locale.text("Бойцы","Fighters") + " · " + p.nick;
+                            accessible-enabled:root.layer==0;
+                            accessible-action-default => {if root.layer==0 {root.layer=2;}}
+                            clicked => {root.layer=2;}
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: Theme.set-timeline; spacing: Theme.hint-gap;
+                    if root.long: Cmd { icon: @image-url("../../crates/ui/chevron-left.svg"); accessible-label:Locale.text("Предыдущий матч","Previous match"); enabled:root.at>0; clicked => {root.go(root.at - 1);keys.focus();} }
+                    for item[i] in root.items: Rectangle {
+                        horizontal-stretch: 1;
+                        background: root.at == root.start + i ? Theme.selected-match : jump.has-hover ? Theme.row-hover : Theme.control;
+                        border-width: Theme.stroke;
+                        border-color: root.at == root.start + i ? Theme.accent : Theme.border;
+                        VerticalLayout {
+                            Label { text: "№" + item.number; color: item.found ? Theme.search-hit : Theme.secondary; font-size: Theme.label-size; horizontal-alignment: center; }
+                            Label { text: item.running; horizontal-alignment: center; font-weight: Theme.semibold; }
+                        }
+                        jump := TouchArea { clicked => {root.go(root.start+i);keys.focus();} }
+                    }
+                    if root.long: Cmd { icon: @image-url("../../crates/ui/chevron-right.svg"); accessible-label:Locale.text("Следующий матч","Next match"); enabled:root.at+1<root.count; clicked => {root.go(root.at + 1);keys.focus();} }
+                }
+                if root.long: HorizontalLayout {
+                    height: Theme.control-height; spacing: Theme.gap;
+                    Slider { minimum: 0; maximum: root.count - 1; step: 1; value: root.at; changed(v) => {root.go(round(v));} }
+                    LineEdit { width: Theme.set-jump-width; placeholder-text: "№"; input-type: number; accepted => {if self.text.is-float() {root.find-number(self.text.to-float()); self.text="";keys.focus();}} }
+                    Label { text: (root.at + 1) + " / " + root.count; }
+                }
+                MatchLine {heading:true;in-set:true;art:root.art;}
+                Rectangle {
+                    vertical-stretch: 1;
+                    clip: true;
+                    scroll := TouchArea {scroll-event(e) => {root.go(root.at + (e.delta-y < 0px ? 1 : -1));return accept;}
+                    for item[i] in root.items: MatchRow {
+                        y: (i - root.first)*Theme.row-height;
+                        visible: i >= root.first && i < root.first + root.visible-rows;
+                        item: item; art: root.art; in-set:true;
+                        selected: root.at == root.start+i; odd: Math.mod(i,2)==0;
+                        focused: self.selected && keys.has-focus;
+                        ready:root.ready; busy:root.busy || root.layer!=0;
+                        playing-key:root.playing-key; pending-key:root.pending-key;
+                        function choose() {keys.focus();if !self.selected {root.go(root.start+i);}}
+                        clicked => {self.choose();}
+                        double-clicked => {self.choose();root.layer=1;}
+                        remove => {if !self.busy {self.choose();root.remove();}}
+                        restore => {if !self.busy {self.choose();root.restore();}}
+                        favorite => {if !self.busy {self.choose();root.star();}}
+                        play => {if !self.busy && self.ready {self.choose();root.watch();}}
+                    }
+                    }
+                }
+                Rectangle { height: Theme.stroke; background: Theme.border; }
+                HorizontalLayout {
+                    height: Theme.control-height; spacing:Theme.gap;
+                    MatchFooter {
+                        valid:true; item:root.current; outcome:root.outcome;
+                        counts: Locale.text("Матчей: ","Matches: ") + root.head.total;
+                        horizontal-stretch:1;
+                    }
+                    Cmd {icon:@image-url("../../crates/ui/play.svg"); text:Locale.text("Смотреть","Watch");primary:true;
+                        enabled:root.playable && root.ready; clicked=>{root.watch();}}
+                }
+            }
+        }
+    }
+    if root.layer != 0: Rectangle {
+        background: Theme.dialog-scrim.with-alpha(Theme.dialog-dimming);
+        TouchArea {scroll-event => {return accept;}}
+        if root.layer == 1: Surface {
+            width: min(parent.width - Theme.set-child-span, Theme.set-match-width);height: Theme.set-match-height;
+            VerticalLayout {
+                padding: Theme.dialog-padding; spacing: Theme.gap;
+                HorizontalLayout {
+                    Label { text: Locale.text("Матч №","Match #") + root.current.number + "   " + root.current.date; horizontal-stretch:1; }
+                    Cmd { init => {self.focus();} text:"×"; accessible-label:Locale.text("Закрыть карточку","Close details");clicked=>{root.layer=0;} }
+                }
+                MatchCard {item:root.current;art:root.art;caption:root.current.mode + "   " + root.current.arena;}
+                Rectangle { height: Theme.stroke; background: Theme.border; }
+                HorizontalLayout {
+                    spacing: Theme.gap;
+                    Label {text:root.current.status;horizontal-stretch:1;color:Theme.secondary;}
+                    if root.current.status == "": Cmd {text: root.current.favorite ? Locale.text("Из избранного","Unfavorite") : Locale.text("В избранное","Favorite");enabled:root.playable; clicked=>{root.star();} }
+                    if root.current.status == "": Cmd {text:Locale.text("Показать в папке","Show in folder"); enabled:root.playable;clicked=>{root.share();} }
+                    if root.current.status == "": Cmd {text:Locale.text("Удалить…","Delete…");enabled:root.playable; clicked=>{root.remove();} }
+                    if root.current.restorable: Cmd {text:Locale.text("Восстановить","Restore");enabled:!root.busy;clicked=>{root.restore();} }
+                    Cmd {text:Locale.text("К матчам","Back to matches");clicked=>{root.layer=0;} }
+                    if root.current.status == "": Cmd {text:Locale.text("Смотреть","Watch");primary:true; enabled:root.ready && root.playable;clicked=>{root.watch();} }
+                }
+            }
+        }
+        if root.layer == 2: Surface {
+            width: min(parent.width - Theme.set-child-span, Theme.set-stats-width);height: min(parent.height - Theme.set-child-span, Theme.set-stats-fixed + Theme.set-stat-height * min(6,max(root.left-stats.length,root.right-stats.length)));
+            VerticalLayout {
+                padding: Theme.dialog-padding; spacing: Theme.gap;
+                HorizontalLayout {
+                    Label { text:Locale.text("Бойцы сета","Set fighters");horizontal-stretch:1; }
+                    Cmd {init=>{self.focus();}text:"×";accessible-label:Locale.text("Закрыть список бойцов","Close fighters");clicked=>{root.layer=0;} }
+                }
+                HorizontalLayout {
+                    spacing: Theme.dialog-padding; vertical-stretch:1;
+                    Stats {items:root.left-stats;art:root.art;nick:root.head.p1.nick;won:root.head.p1.won;}
+                    Stats {items:root.right-stats;art:root.art;nick:root.head.p2.nick;won:root.head.p2.won;}
+                }
+                Rectangle {height:Theme.stroke;background:Theme.border;}
+                HorizontalLayout {height: Theme.control-height; alignment:end; Cmd {text:Locale.text("К матчам","Back to matches");clicked=>{root.layer=0;}}}
+            }
+        }
+    }
+}

@@ -1,0 +1,72 @@
+import { Theme } from "../../crates/ui/theme.slint";
+
+// Slint owns layout, focus, and hit testing in both rendering paths.
+export struct BackdropArea { left:int, top:int, width:int, height:int, about:bool, lit:bool, offset-x:int, offset-y:int }
+export global BackdropStage {
+    in-out property <bool> native;
+    in-out property <BackdropArea> area;
+    out property <duration> light-in: Theme.light-in;
+    out property <duration> light-out: Theme.light-out;
+    callback invalidate();
+    changed area => { self.invalidate(); }
+}
+
+// Stack only the two prepared images. Never apply opacity to text or controls.
+export component BackgroundBlend inherits Rectangle {
+    in property <image> base;
+    in property <image> target;
+    in property <bool> reveal;
+    in property <bool> scene;
+    in property <float> anchor-x: 0.5;
+    in property <float> anchor-y: 0;
+    clip: root.scene;
+    // Cover with one scale, keeping the scene's focal point in the same
+    // relative place on both axes. Both rendering paths use these offsets.
+    property <float> ratio: max(root.width / 1phx / max(1, root.base.width), root.height / 1phx / max(1, root.base.height));
+    property <length> fitted-width: root.scene ? root.ratio * root.base.width * 1phx : root.width;
+    property <length> fitted-height: root.scene ? root.ratio * root.base.height * 1phx : root.height;
+    property <length> left: round((root.width - root.fitted-width) / 1phx * root.anchor-x) * 1phx;
+    property <length> offset-y: round((root.height - root.fitted-height) / 1phx * root.anchor-y) * 1phx;
+    // If the pointer arrived while the worker was loading, still show
+    // the initial image before starting a transition.
+    property <bool> armed;
+    Timer {
+        interval: Theme.first-frame;
+        running: !root.armed && Theme.animations && root.target.width > 0;
+        triggered => { root.armed = true; }
+    }
+    property <bool> lit: root.reveal && root.target.width > 0 && (root.armed || !Theme.animations);
+    property <BackdropArea> region: {
+        left: round(self.absolute-position.x / 1phx), top: round(self.absolute-position.y / 1phx),
+        width: round(self.width / 1phx), height: round(self.height / 1phx),
+        about: self.scene, lit: self.lit, offset-x: self.left / 1phx, offset-y: self.offset-y / 1phx,
+    };
+    init => { BackdropStage.area = self.region; }
+    changed region => { BackdropStage.area = self.region; }
+    property <bool> composed: BackdropStage.native && root.target.width > 0 && Theme.animations;
+    property <float> mix-level: !root.composed && root.lit ? 1 : 0;
+    animate mix-level {
+        duration: root.composed || !Theme.animations ? 0ms : root.lit ? Theme.light-in : Theme.light-out;
+        easing: ease-in-out;
+    }
+    property <float> level: root.target.width == 0 ? 0 : !Theme.animations ? (root.lit ? 1 : 0) : root.mix-level;
+    if !root.composed && root.level < 1 && root.base.width > 0: Image {
+        x: root.left; y: root.offset-y;
+        width: root.fitted-width;
+        height: root.fitted-height;
+        source: root.base;
+        image-fit: ImageFit.cover;
+        vertical-alignment: top;
+        accessible-role: none;
+    }
+    if !root.composed && root.level > 0: Image {
+        x: root.left; y: root.offset-y;
+        width: root.fitted-width;
+        height: root.fitted-height;
+        source: root.target;
+        opacity: root.level;
+        image-fit: ImageFit.cover;
+        vertical-alignment: top;
+        accessible-role: none;
+    }
+}
