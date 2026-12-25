@@ -17,7 +17,7 @@ import { DateField, Calendar, MonthPage } from "../../crates/ui/calendar.slint";
 export { MonthPage } from "../../crates/ui/calendar.slint";
 import { DismissButton, Notice, NoticeKind } from "../../crates/ui/notice.slint";
 export { NoticeKind } from "../../crates/ui/notice.slint";
-import { SearchField, SuggestionList, Suggestion } from "../../crates/ui/search.slint";
+import { SearchField, SuggestionList, Suggestion, SearchPopup } from "../../crates/ui/search.slint";
 export { Suggestion } from "../../crates/ui/search.slint";
 import { MatchFooter, MatchList, MatchCard, MatchItem, Locale } from "../../crates/ui/matches.slint";
 export { PlayerItem, MatchItem, Locale } from "../../crates/ui/matches.slint";
@@ -484,6 +484,21 @@ export component MainWindow inherits Window {
     in-out property <bool> suggesting;
     in-out property <bool> fighter-hints;
     in-out property <string> fighter-key;
+    // Handle the press before Slint dispatches it to the real target. A
+    // click on bare space normally leaves a native line edit focused.
+    property <bool> picking-duel: root.section==Section.profile && root.profile-tab==3 && root.duel.field!=0;
+    outside-search := FocusScope {
+        width:0px; height:0px;
+        enabled:root.suggesting || root.rival-suggesting || root.picking-duel;
+    }
+    public function search-press(px: length, py: length) {
+        if !outside-search.enabled { return; }
+        if SearchPopup.contains(px,py,root.picking-duel || root.rival-suggesting || root.hints.length>0) { return; }
+        outside-search.focus();
+        root.suggesting=false;
+        root.rival-suggesting=false;
+        if root.picking-duel { root.duel-change(11,""); }
+    }
     function show-hints(fighter: bool, edited:bool) {
         root.fighter-hints = fighter;
         root.suggesting = true;

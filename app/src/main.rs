@@ -1869,12 +1869,32 @@ mod app {
             .into(),
         );
         let mut drops = file_drops(&ui);
+        // Match Slint's last client position. MouseInput carries no position,
+        // and Windows may send CursorLeft between a move and a captured press.
+        let mut cursor = slint::winit_030::winit::dpi::PhysicalPosition::<f64>::default();
         let mut first_draw = true;
         let mut icon_window = None;
         let overlay_window = ui.as_weak();
         ui.window().on_winit_window_event(move |window, event| {
             notices::window_focus(&overlay_window, event);
             if let Some(ui) = overlay_window.upgrade() {
+                use slint::winit_030::winit::event::{ElementState, TouchPhase};
+                let press = match event {
+                    WindowEvent::CursorMoved { position, .. } => {
+                        cursor = *position;
+                        None
+                    }
+                    WindowEvent::MouseInput {
+                        state: ElementState::Pressed,
+                        ..
+                    } => Some(cursor),
+                    WindowEvent::Touch(t) if t.phase == TouchPhase::Started => Some(t.location),
+                    _ => None,
+                };
+                if let Some(pos) = press {
+                    let p = pos.to_logical::<f32>(f64::from(window.scale_factor()));
+                    ui.invoke_search_press(p.x, p.y);
+                }
                 artwork::input(&ui, event);
                 if overlay::window_event(&ui, event) {
                     return EventResult::PreventDefault;
