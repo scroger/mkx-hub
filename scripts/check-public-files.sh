@@ -10,7 +10,7 @@ allowed() {
     .github/dependabot.yml|.github/workflows/ci.yml|.github/workflows/release.yml) ;;
     .github/ISSUE_TEMPLATE/bug_report.yml|.github/ISSUE_TEMPLATE/config.yml|.github/ISSUE_TEMPLATE/feature_request.yml) ;;
     keys/minisign.pub|keys/minisign-backup.pub) ;;
-    scripts/check-public-files.sh|scripts/check-version.sh|scripts/version.sh|scripts/changelog-section.sh|scripts/loader.sh|scripts/package.sh) ;;
+    scripts/check-public-files.sh|scripts/check-version.sh|scripts/version.sh|scripts/changelog-section.sh|scripts/loader.sh|scripts/package.sh|scripts/setup.sh|scripts/setup.nsi) ;;
     app/Cargo.toml|app/build.rs|app/launcher.ico|crates/archive/build.rs|crates/game/build.rs|crates/ui/theme_build.rs) ;;
     crates/ui/fonts/IBMPlexSans-Regular.ttf|crates/ui/fonts/IBMPlexSans-Bold.ttf|crates/ui/fonts/IBMPlexSans-SemiBold.ttf) ;;
     crates/record/testdata/native-mirror.bin|crates/record/testdata/native-preview.bin|crates/record/testdata/native-unsupported.bin) ;;

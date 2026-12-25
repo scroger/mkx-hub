@@ -4,6 +4,11 @@ fn main() {
         return;
     }
     embed_icon();
+    // Task dialogs use explicit action labels instead of ambiguous Yes/No.
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!(
+        "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+    );
     let config = slint_build::CompilerConfiguration::new()
         .with_style("fluent-dark".into())
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);

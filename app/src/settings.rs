@@ -1,4 +1,4 @@
-//! Launcher settings: `settings.json` next to the exe (portable).
+//! Launcher settings shared by copies running under the same Windows account.
 
 use mkx_locale::tr;
 use serde::{Deserialize, Serialize};
@@ -96,7 +96,7 @@ pub(crate) struct Settings {
     /// Game root chosen by the user (empty: find through Steam).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) game_dir: Option<PathBuf>,
-    /// Recordings folder (empty: `records` next to the exe).
+    /// Recordings folder (empty: `records` under the data root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) archive_dir: Option<PathBuf>,
     #[serde(flatten)]
@@ -129,13 +129,36 @@ pub(crate) fn exe_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Match history belongs to this installation, even with a custom recording directory.
+static DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn select_data_dir(updating: bool) -> io::Result<()> {
+    let program = exe_dir();
+    let mut root = mkx_game::storage::data_root(&program)?;
+    // The beta.1 parent requires a startup handshake within 30 seconds.
+    // Ask about the copy on the next normal launch, never during that wait.
+    if updating && !root.try_exists()? && program.join("settings.json").is_file() {
+        root = program;
+    }
+    DATA.set(root)
+        .map_err(|_| io::ErrorKind::AlreadyExists.into())
+}
+
+pub(crate) fn data_dir() -> PathBuf {
+    #[cfg(test)]
+    if DATA.get().is_none() {
+        return exe_dir();
+    }
+    DATA.get()
+        .expect("data directory selected at startup")
+        .clone()
+}
+
 pub(crate) fn history_dir() -> PathBuf {
-    exe_dir().join("records")
+    data_dir().join("records")
 }
 
 fn path() -> PathBuf {
-    exe_dir().join("settings.json")
+    data_dir().join("settings.json")
 }
 
 fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -164,16 +187,16 @@ impl LoadError {
                 "A newer launcher saved these settings. Auto-recording is off. Update the launcher and restart it."
             ),
             Self::Invalid => tr!(
-                "Автозапись отключена. Не удалось прочитать settings.json. Проверьте файл в папке лаунчера и перезапустите лаунчер.",
-                "Auto-recording is off. Could not read settings.json. Check the file in the launcher folder and restart the launcher."
+                "Автозапись отключена. Не удалось прочитать settings.json. Проверьте файл в папке данных хаба и перезапустите лаунчер.",
+                "Auto-recording is off. Could not read settings.json. Check the file in the hub data folder and restart the launcher."
             ),
             Self::TooLarge => tr!(
-                "Файл settings.json больше 1 МиБ. Автозапись отключена. Проверьте файл в папке лаунчера и перезапустите лаунчер.",
-                "The settings.json file exceeds 1 MiB. Auto-recording is off. Check the file in the launcher folder and restart the launcher."
+                "Файл settings.json больше 1 МиБ. Автозапись отключена. Проверьте файл в папке данных хаба и перезапустите лаунчер.",
+                "The settings.json file exceeds 1 MiB. Auto-recording is off. Check the file in the hub data folder and restart the launcher."
             ),
             Self::Inaccessible => tr!(
-                "Автозапись отключена. Проверьте доступ к файлу settings.json в папке лаунчера и перезапустите лаунчер.",
-                "Auto-recording is off. Check access to settings.json in the launcher folder and restart the launcher."
+                "Автозапись отключена. Проверьте доступ к файлу settings.json в папке данных хаба и перезапустите лаунчер.",
+                "Auto-recording is off. Check access to settings.json in the hub data folder and restart the launcher."
             ),
         }
     }
@@ -301,7 +324,7 @@ impl Settings {
                 ))
             })?;
         replace(
-            &exe_dir().join("MKX-Hub.cfg"),
+            &data_dir().join("MKX-Hub.cfg"),
             format!("archive_dir = {value}\r\n").as_bytes(),
         )
     }

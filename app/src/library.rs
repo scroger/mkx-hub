@@ -62,16 +62,16 @@ fn history_notice(problem: mkx_archive::HistoryProblem) -> String {
             "Could not open match history. If you have a backup, check that all hub files are in place."
         ),
         HistoryProblem::Storage => tr!(
-            "Не удалось открыть историю матчей. Проверьте доступ к папке хаба и свободное место на диске.",
-            "Could not open match history. Check access to the hub folder and free disk space."
+            "Не удалось открыть историю матчей. Проверьте доступ к папке данных хаба и свободное место на диске.",
+            "Could not open match history. Check access to the hub data folder and free disk space."
         ),
         HistoryProblem::Integrity => tr!(
             "История не прошла проверку. Часть результатов может быть изменена или потеряна. Проверьте резервную копию перед восстановлением.",
             "History verification failed. Some results may have changed or gone missing. Check your backup before restoring it."
         ),
         HistoryProblem::Checkpoint => tr!(
-            "Не удалось завершить обновление истории. Проверьте права на запись в папку хаба и перезапустите его.",
-            "Could not finish updating match history. Check write access to the hub folder and restart the hub."
+            "Не удалось завершить обновление истории. Проверьте права на запись в папку данных хаба и перезапустите его.",
+            "Could not finish updating match history. Check write access to the hub data folder and restart the hub."
         ),
     }.to_owned()
 }

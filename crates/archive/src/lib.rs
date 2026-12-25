@@ -10,6 +10,7 @@ mod integrity;
 #[cfg(windows)]
 pub use integrity::{
     Problem as HistoryProblem, enable as protect_history, problem as history_problem,
+    verify_migration,
 };
 mod trash;
 pub use history::{MatchOrigin, observe};
