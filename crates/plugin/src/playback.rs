@@ -501,10 +501,12 @@ pub(crate) fn on_frame() {
     };
     #[cfg(feature = "in-game-overlay")]
     if crate::lab::enabled() {
+        // MKX also starts replays from Recent Matches without a hub-owned file.
+        // Frame Lab only observes playback. Score writes and controls keep their
+        // own header checks below.
         let valid = now
             && !FAILED.load(Ordering::Relaxed)
             && crate::ipc::is_connected()
-            && header().is_some_and(|p| owned_header(base, p))
             && crate::overlay::live::lab_replay(base);
         crate::lab::set_playing(valid);
     }

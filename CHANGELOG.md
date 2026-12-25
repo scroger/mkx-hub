@@ -9,7 +9,7 @@
 ### Highlights
 
 - Choose whether to use MKX Frame Lab 1.0 when launching MKX from the hub. Install the mod separately.
-- The hub shows Frame Lab data in replays. The experimental core adds the mod’s own panel, hitboxes and player selection with F10.
+- Frame Lab data is available in replays opened from the hub or the game’s recent matches. The experimental core adds the mod’s own panel, hitboxes and player selection with F10.
 - The F1 guide shows shortcuts for the connected Frame Lab mod.
 - If MKX has ASI mods but no loader, the hub can temporarily disable the mods and connect for one session.
 

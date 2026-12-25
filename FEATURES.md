@@ -132,6 +132,8 @@ Close MKX. Under **Settings → Game → Set up**, choose **Install** or **Conne
 
 Launching directly from Steam loads Frame Lab even when the hub is closed. Hub features are inactive in that case. For online play, launch MKX from the hub without Frame Lab.
 
+To see frame data, start MKX from the hub with Frame Lab. Open a replay from the hub’s match history or the game’s recent matches. With the standard mod, the side panels appear after its first measurements.
+
 - **With Frame Lab** for practice and replays. With the standard mod, the hub displays measurements from its log. If F5, F6 or F8 trigger two actions, reassign them in the hub. A compatible experimental core supports the mod’s panel, hitboxes and player selection with F10. Hold Shift for experimental core shortcuts that overlap with hub keys. Press F1 to see the current shortcuts.
 - **Without Frame Lab** for online play. Close MKX, leave the hub open, select Play and choose this mode. The hub temporarily moves `MKXFrameLab.asi` and restores it when you quit the game. Your mod settings stay in place.
 
