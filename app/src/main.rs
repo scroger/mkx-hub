@@ -3353,20 +3353,20 @@ mod app {
                 let watch = s.borrow().game_watch.clone();
                 std::thread::spawn(move || {
                     let result = ipc::connect();
-                    let error = result.as_ref().err().copied().unwrap_or_default();
-                    let _ = w.upgrade_in_event_loop(move |ui| ui.set_plugin_error(error.into()));
+                    let error = result.as_ref().err().copied();
+                    let mut connected = false;
                     if let Ok(Some(plugin)) = result {
                         let version = plugin.version.clone();
                         if let Some(watch) = watch {
                             watch.confirm(plugin.server, &version);
                         }
-                        let mut connected = false;
                         plugin.listen(
                             || {
                                 connected = true;
                                 mkx_log::environment::reset_graphics();
                                 log!("plugin connected");
                                 let _ = w.upgrade_in_event_loop(move |ui| {
+                                    ui.set_plugin_error(SharedString::default());
                                     ui.set_live_version(version.into());
                                     ui.invoke_check_reports();
                                     ui.set_plugin_active(true);
@@ -3384,6 +3384,20 @@ mod app {
                                 ui.set_plugin_active(false);
                             });
                         }
+                    }
+                    if !connected {
+                        let hint = error.map_or_else(ipc::connection_hint, str::to_owned);
+                        let _ = w.upgrade_in_event_loop(move |ui| {
+                            if ui.get_game_running() && !ui.get_plugin_active() {
+                                let show = error.is_some()
+                                    || (ui.get_connected() && ui.get_binding_error().is_empty());
+                                ui.set_plugin_error(if show {
+                                    hint.into()
+                                } else {
+                                    SharedString::default()
+                                });
+                            }
+                        });
                     }
                     LISTENING.store(false, Ordering::SeqCst);
                 });

@@ -20,7 +20,54 @@ enum Link {
     Failure(&'static str, Option<i32>),
 }
 
+// A playback request or an overlay refresh can perform its own handshake
+// concurrently. Only report the current listener's result in Settings.
+thread_local! {
+    static ATTEMPT: std::cell::Cell<Link> = const { std::cell::Cell::new(Link::Ready) };
+}
+
+pub(crate) fn connection_hint() -> String {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    let Link::Failure(stage, code) = ATTEMPT.get() else {
+        return String::new();
+    };
+    let event = stage == "open event pipe";
+    let label = if event {
+        tr!("События игры", "Game events")
+    } else {
+        tr!("Связь с игрой", "Game connection")
+    };
+    match code.map(|n| n as u32) {
+        Some(ERROR_ACCESS_DENIED) => tr!(
+            format,
+            "{label} — отказано в доступе (5). Запустите Steam, MKX и хаб без прав администратора.",
+            "{label} — access denied (5). Run Steam, MKX and the hub without administrator privileges."
+        ),
+        Some(ERROR_FILE_NOT_FOUND) if !event => tr!(
+            "Ждём ответа от MKX (2). Если вы уже в меню, перезапустите игру из хаба.",
+            "Waiting for MKX (2). If you are already in the menu, restart the game from the hub."
+        )
+        .into(),
+        Some(ERROR_PIPE_BUSY) => tr!(
+            format,
+            "{label} — канал занят (231). Хаб повторит попытку.",
+            "{label} — channel busy (231). The hub will retry."
+        ),
+        Some(n) => tr!(
+            format,
+            "{label} — ошибка Windows {n}. Хаб повторит попытку.",
+            "{label} — Windows error {n}. The hub will retry."
+        ),
+        None => tr!(
+            "Игра не прислала ожидаемый ответ. Хаб повторит попытку.",
+            "Unexpected response from the game. The hub will retry."
+        )
+        .into(),
+    }
+}
+
 fn trace(state: Link) {
+    ATTEMPT.set(state);
     static LAST: std::sync::Mutex<Link> = std::sync::Mutex::new(Link::Ready);
     if let Ok(mut last) = LAST.lock()
         && *last != state
