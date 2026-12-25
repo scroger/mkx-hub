@@ -12,10 +12,36 @@ use mkx_locale::tr;
 use std::io::{BufRead, BufReader, Write};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY};
 
+// A missing pipe is normal during startup. Record transitions, not every poll.
+// Never include the contents of a command, response or event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Ready,
+    Failure(&'static str, Option<i32>),
+}
+
+fn trace(state: Link) {
+    static LAST: std::sync::Mutex<Link> = std::sync::Mutex::new(Link::Ready);
+    if let Ok(mut last) = LAST.lock()
+        && *last != state
+    {
+        *last = state;
+        if let Link::Failure(stage, code) = state {
+            mkx_log::log!("game link: {stage}, os={code:?}");
+        }
+    }
+}
+
 /// Sends one command and waits for the reply.
 fn request(cmd: &Command) -> Result<(Reply, Option<u32>), String> {
     // The server recreates a single pipe instance between requests. Retry
     // opening only: a command already written must never be replayed.
+    let hello = matches!(cmd, Command::Hello { .. });
+    let failed = |stage: &'static str, e: &std::io::Error| {
+        if hello {
+            trace(Link::Failure(stage, e.raw_os_error()));
+        }
+    };
     let mut attempts = 0;
     let retry = |e: &std::io::Error| match e.raw_os_error().map(|n| n as u32) {
         Some(ERROR_PIPE_BUSY) => true,
@@ -33,7 +59,8 @@ fn request(cmd: &Command) -> Result<(Reply, Option<u32>), String> {
                 attempts += 1;
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            Err(_) => {
+            Err(e) => {
+                failed("open command pipe", &e);
                 return Err(tr!("Нет ответа от игры.", "The game is not responding.").into());
             }
         }
@@ -48,12 +75,26 @@ fn request(cmd: &Command) -> Result<(Reply, Option<u32>), String> {
         None
     };
     pipe.write_all(to_line(cmd).as_bytes())
+        .inspect_err(|e| failed("write hello", e))
         .map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(pipe)
         .read_line(&mut line)
+        .inspect_err(|e| failed("read hello", e))
         .map_err(|e| e.to_string())?;
     from_line(&line)
+        .inspect_err(|_| {
+            if hello {
+                trace(Link::Failure(
+                    if line.is_empty() {
+                        "empty hello"
+                    } else {
+                        "invalid hello"
+                    },
+                    None,
+                ));
+            }
+        })
         .map(|reply| (reply, server))
         .map_err(|e| e.to_string())
 }
@@ -103,8 +144,12 @@ impl Plugin {
     }
 
     pub(crate) fn listen(self, connected: impl FnOnce(), on_event: impl Fn(Event)) {
-        let Ok(pipe) = std::fs::File::open(EVENT_PIPE) else {
-            return;
+        let pipe = match std::fs::File::open(EVENT_PIPE) {
+            Ok(pipe) => pipe,
+            Err(e) => {
+                trace(Link::Failure("open event pipe", e.raw_os_error()));
+                return;
+            }
         };
         use std::io::Read;
         use std::os::windows::io::AsRawHandle;
@@ -114,16 +159,25 @@ impl Plugin {
         let same_server = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) }
             != 0
             && Some(pid) == self.server;
+        trace(Link::Ready);
+        if !same_server {
+            mkx_log::log!("game link: event server unconfirmed, profile and history unavailable");
+        }
         connected();
         let mut reader = BufReader::new(pipe);
         loop {
             let mut line = String::new();
-            if !matches!(
-                reader.by_ref().take(65536).read_line(&mut line),
-                Ok(1..65536)
-            ) || !line.ends_with('\n')
-            {
-                return;
+            match reader.by_ref().take(65536).read_line(&mut line) {
+                Ok(1..65536) if line.ends_with('\n') => {}
+                Ok(0) => return,
+                Ok(_) => {
+                    trace(Link::Failure("incomplete or oversized event", None));
+                    return;
+                }
+                Err(e) => {
+                    trace(Link::Failure("read event pipe", e.raw_os_error()));
+                    return;
+                }
             }
             if !line.is_empty()
                 && let Ok(e) = from_line::<Event>(&line)

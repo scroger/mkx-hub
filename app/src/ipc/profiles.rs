@@ -125,9 +125,18 @@ fn valid(session: [u8; 16]) -> bool {
 
 pub(crate) fn profile(session: [u8; 16], current: Option<&GameProfile>) {
     let Some(user) = current.filter(|p| p.valid() && valid(session)) else {
+        mkx_log::log!(
+            "game profile: {}",
+            if current.is_some() {
+                "rejected"
+            } else {
+                "not confirmed"
+            }
+        );
         disconnect_profile();
         return;
     };
+    mkx_log::log!("game profile: confirmed");
     if STATE
         .lock()
         .is_ok_and(|mut s| s.request(Job::Live(session, user.clone())))
@@ -181,6 +190,7 @@ fn work() {
                     }
                     continue;
                 }
+                mkx_log::log!("game profile: saved");
                 user.id
             }
             Job::Boards(_, rows) => {

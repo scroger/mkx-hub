@@ -3360,8 +3360,10 @@ mod app {
                         if let Some(watch) = watch {
                             watch.confirm(plugin.server, &version);
                         }
+                        let mut connected = false;
                         plugin.listen(
                             || {
+                                connected = true;
                                 mkx_log::environment::reset_graphics();
                                 log!("plugin connected");
                                 let _ = w.upgrade_in_event_loop(move |ui| {
@@ -3373,13 +3375,15 @@ mod app {
                             },
                             |e| on_event(&w, e),
                         );
-                        ipc::disconnect_profile();
-                        log!("plugin disconnected");
-                        let _ = w.upgrade_in_event_loop(|ui| {
-                            overlay::dismiss(&ui, false);
-                            ui.set_playing_key(Default::default());
-                            ui.set_plugin_active(false);
-                        });
+                        if connected {
+                            ipc::disconnect_profile();
+                            log!("plugin disconnected");
+                            let _ = w.upgrade_in_event_loop(|ui| {
+                                overlay::dismiss(&ui, false);
+                                ui.set_playing_key(Default::default());
+                                ui.set_plugin_active(false);
+                            });
+                        }
                     }
                     LISTENING.store(false, Ordering::SeqCst);
                 });
