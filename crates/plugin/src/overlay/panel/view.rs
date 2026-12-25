@@ -4680,6 +4680,15 @@ impl View {
     }
 }
 
+// ImGui has one active context per process. Acquire this guard before
+// creating a test composer so the composer is dropped before the lock.
+#[cfg(test)]
+fn lock_imgui() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4688,6 +4697,7 @@ mod tests {
     #[test]
     fn passive_browse_preserves_selection_but_disarms_stale_actions() {
         use Target::*;
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         for scene in [Scene::Demo, Scene::Fight] {
             let mut view = View::default();
@@ -4980,6 +4990,7 @@ mod tests {
         v.profile.position = 1;
         v.profile.count = 1;
         v.select_section(6);
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         v.draw(&mut composer, &[]).unwrap();
         assert!(v.hits.iter().any(|(_, t)| *t == ChooseMode));
@@ -5196,6 +5207,7 @@ mod tests {
         let mut v = View::default();
         v.open(Scene::Menu);
         v.tab = 3;
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         let reply = |v: &mut View| {
             let query = v.roster.unwrap();
@@ -5324,6 +5336,7 @@ mod tests {
     fn opponent_hint_selects_one_handle_and_typing_releases_it() {
         use Target::*;
         use mkx_ipc::profile::{RIVAL_ROW, RosterPage, RosterRow};
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         let mut v = View::default();
         v.open(Scene::Menu);
@@ -5378,6 +5391,7 @@ mod tests {
         v.open(Scene::Menu);
         v.tab = 3;
         v.select_section(4);
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         let mut pads = crate::overlay::Devices::default();
         let mut press = |v: &mut View, bits| {
@@ -5628,6 +5642,7 @@ mod tests {
         use Target::*;
         use mkx_ipc::profile::{DuelPage, RosterRow};
         let mut v = View::default();
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         v.open(Scene::Menu);
         v.tab = 3;
@@ -5951,6 +5966,7 @@ mod tests {
             .collect();
         v.first = 4;
         v.selected = Some(7);
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         let geometry =
             |view: &View, t: Target| view.hits.iter().find(|(_, id)| *id == t).map(|(r, _)| *r);
@@ -6088,6 +6104,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(v.focus, Some(Back));
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         v.draw(&mut composer, &[]).unwrap();
         assert_eq!(v.hits.iter().filter(|(_, t)| *t == Cancel).count(), 1);
@@ -6106,6 +6123,7 @@ mod tests {
 
     #[test]
     fn online_card_has_one_action_and_manual_return_can_be_cancelled() {
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         for english in [false, true] {
             let mut view = View::default();
@@ -6146,6 +6164,7 @@ mod tests {
 
     #[test]
     fn row_action_hits_do_not_open_the_card_or_bypass_online_confirmation() {
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         for (restorable, available) in [(true, false), (false, true), (false, false)] {
             let mut view = View::default();
@@ -6200,6 +6219,7 @@ mod tests {
 
     #[test]
     fn unavailable_match_has_no_watch_or_star_action() {
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         for restorable in [false, true] {
             let mut view = View::default();
@@ -6251,6 +6271,7 @@ mod tests {
 
     #[test]
     fn last_favorite_returns_to_a_visible_filter_action() {
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         for combined in [false, true] {
             let mut v = View::default();
@@ -6284,6 +6305,7 @@ mod tests {
 
     #[test]
     fn favorite_hit_wins_over_the_underlying_row() {
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         let mut v = View::default();
         v.open(Scene::Menu);
@@ -6364,6 +6386,7 @@ mod tests {
 
     #[test]
     fn set_navigation_is_bounded_and_back_closes_only_one_layer() {
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         let mut v = View::default();
         v.open(Scene::Menu);
@@ -6469,6 +6492,7 @@ mod tests {
 
     #[test]
     fn archive_selection_and_replay_bindings() {
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         let mut v = View::default();
         v.open(Scene::Menu);

@@ -13,6 +13,26 @@ export struct Suggestion {
     info: string,
 }
 
+// A single search is active per window. Report actual layout bounds, so
+// clicks in the list (including its scrollbar) never dismiss the editor.
+struct SearchBox { x:length, y:length, w:length, h:length }
+export global SearchPopup {
+    in-out property <SearchBox> editor;
+    in-out property <SearchBox> list;
+    pure function inside(b: SearchBox, x:length, y:length) -> bool {
+        return x>=b.x && x<b.x+b.w && y>=b.y && y<b.y+b.h;
+    }
+    public pure function contains(x:length, y:length, has-list:bool) -> bool {
+        return self.inside(self.editor,x,y) || (has-list && self.inside(self.list,x,y));
+    }
+}
+
+export component SearchPanel inherits Rectangle {
+    property <SearchBox> bounds: {x:self.absolute-position.x,y:self.absolute-position.y,w:self.width,h:self.height};
+    init => { SearchPopup.list = root.bounds; }
+    changed bounds => { SearchPopup.list = root.bounds; }
+}
+
 // Each field owns its keyboard cursor. The shared popup lives above the
 // archive so it neither resizes the filter bar nor clips at its edge.
 export component SearchField inherits LineEdit {
@@ -27,6 +47,12 @@ export component SearchField inherits LineEdit {
     callback dismiss();
     callback choose(int);
 
+    property <SearchBox> bounds: {x:self.absolute-position.x,y:self.absolute-position.y,w:self.width,h:self.height};
+    init => { if root.showing { SearchPopup.editor = root.bounds; } }
+    changed bounds => { if root.showing { SearchPopup.editor = root.bounds; } }
+    changed showing => {
+        if root.showing { SearchPopup.editor = root.bounds; }
+    }
     edited => {
         root.cursor-index = -1;
         root.request(true);
@@ -77,7 +103,7 @@ export component SearchField inherits LineEdit {
     public function reset-cursor() { root.cursor-index = -1; }
 }
 
-export component SuggestionList inherits Rectangle {
+export component SuggestionList inherits SearchPanel {
     in property <[Suggestion]> hints;
     in property <[image]> art;
     in property <int> active-hint;

@@ -462,6 +462,7 @@ mod tests {
         v.open(Scene::Replay);
         v.tab = 4;
         v.focus = Some(Target::Tab(4));
+        let _imgui = lock_imgui();
         let mut composer = Composer::new().unwrap();
         v.draw(&mut composer, &[]).unwrap();
         assert!(!v.highlight_home());
@@ -518,6 +519,7 @@ mod tests {
         let start = Instant::now();
         let mut v = View::default();
         v.open(Scene::Menu);
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         v.draw_at(&mut c, &[], start).unwrap();
         assert!(wakeup(&v, start).is_none());
@@ -550,6 +552,7 @@ mod tests {
         let mut v = View::default();
         v.open(Scene::Menu);
         let now = Instant::now();
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         v.update_at(error(), now);
         v.focus = Some(Target::Tab(0));
@@ -607,6 +610,7 @@ mod tests {
     fn cancellation_only_on_confirmation_pauses_under_pointer_and_never_hides_cancel() {
         let mut v = View::default();
         v.open(Scene::Replay);
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         let start = Instant::now();
         let result = Page {
@@ -682,6 +686,7 @@ mod tests {
 
     #[test]
     fn cancellation_keeps_all_profile_projections_and_focus_valid() {
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         for section in 0..=8 {
             let mut v = View::default();
@@ -747,6 +752,7 @@ mod tests {
             ..Default::default()
         };
         v.update(page.clone());
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         v.draw(&mut c, &[]).unwrap();
         assert_eq!(v.focus, Some(Target::Cancel));
@@ -852,6 +858,7 @@ mod tests {
             assert_eq!(v.request_query(), original);
             assert_eq!(v.refresh_query(), original);
             assert_eq!(v.date_draft.as_ref().unwrap()[0], "12.01.202");
+            let _imgui = lock_imgui();
             let mut c = Composer::new().unwrap();
             v.draw(&mut c, &[]).unwrap();
             let Message::InvalidFilter(msg) = v.feedback.toast.as_ref().unwrap().message else {
@@ -926,6 +933,7 @@ mod tests {
             matches!(v.feedback.toast.as_ref().map(|t|&t.message),Some(Message::InvalidFilter(text)) if text.starts_with("Такой даты нет"))
         );
         v.input(Input::Key(Action::Dismiss));
+        let _imgui = lock_imgui();
         let mut c = Composer::new().unwrap();
         v.draw(&mut c, &[]).unwrap();
         v.input(Input::Key(Action::Dismiss));

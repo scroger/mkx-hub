@@ -2,7 +2,7 @@ import { BackgroundBlend } from "background.slint";
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../../crates/ui/theme.slint";
 import { Portrait } from "../../crates/ui/portrait.slint";
-import { Suggestion, SearchField, SuggestionList } from "../../crates/ui/search.slint";
+import { Suggestion, SearchField, SuggestionList, SearchPanel } from "../../crates/ui/search.slint";
 import { Locale } from "../../crates/ui/matches.slint";
 import { Action, Button, MenuItem, LineEdit, ComboBox } from "../../crates/ui/controls.slint";
 
@@ -1129,10 +1129,6 @@ export component DuelPage inherits Rectangle {
         }
     }
     if root.picking: Rectangle {
-        TouchArea {
-            clicked=>{root.change(11,"");}
-            scroll-event=>{return accept;}
-        }
         Rectangle {x:root.field-x;y:root.field-y;width:root.field-width;height:Theme.control-height;background:Theme.panel;}
         entry := SearchField {
             x:root.field-x; y:root.field-y; width:root.field-width;height:Theme.control-height;
@@ -1143,7 +1139,7 @@ export component DuelPage inherits Rectangle {
             dismiss=>{root.change(11,"");}
             choose(n)=>{root.change(17,""+n);}
         }
-        if root.data.total==0: Rectangle {
+        if root.data.total==0: SearchPanel {
             x:root.field-x; y:root.field-y + Theme.control-height + Theme.hint-gap;
             width:root.field-width; height:Theme.hint-height;
             background:Theme.panel; border-width:Theme.stroke;border-color:Theme.accent-muted;
