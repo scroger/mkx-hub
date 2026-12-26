@@ -15,4 +15,15 @@ for file in MKX-Hub.exe MKX-Hub.asi Ultimate-ASI-Loader.bin README.md README.ru.
 done
 makensis -INPUTCHARSET UTF8 -V2 "-DVERSION=$version" "$work/scripts/setup.nsi"
 cp "$work/dist/$name-Setup.exe" dist/
-sha256sum "dist/$name-Setup.exe"
+# beta.2 requires the exact two-ZIP manifest for its last automatic hop.
+# Subsequent clients verify both the setup program and the staged pair.
+(
+    cd dist
+    if [[ "$version" == 1.0.0-beta.3 ]]; then
+        sha256sum "$name-symbols.zip" "$name.zip"
+    else
+        sha256sum "$name-Setup.exe"
+        (cd "$work/dist/$name" && sha256sum MKX-Hub.exe MKX-Hub.asi)
+    fi
+) > dist/SHA256SUMS
+cat dist/SHA256SUMS

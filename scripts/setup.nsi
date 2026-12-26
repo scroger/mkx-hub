@@ -68,7 +68,30 @@ FunctionEnd
   RMDir "$INSTDIR"
 !macroend
 
+!macro HubPair
+  File "..\dist\MKX-Hub-v${VERSION}\MKX-Hub.exe"
+  File "..\dist\MKX-Hub-v${VERSION}\MKX-Hub.asi"
+!macroend
+
 Section "MKX Hub"
+  ; Only the hub's verified staging copy uses this reserved filename.
+  ; No /D path, registration, uninstaller or shortcut in this mode.
+  StrCmp $EXEFILE "MKX-Hub.stage.exe" 0 normal
+  IfSilent 0 stage_failed
+  IfFileExists "$EXEDIR\MKX-Hub.exe" stage_failed
+  IfFileExists "$EXEDIR\MKX-Hub.asi" stage_failed
+  ClearErrors
+  SetOutPath "$EXEDIR"
+  IfErrors stage_failed
+  SetOverwrite off
+  !insertmacro HubPair
+  IfErrors stage_failed
+  SetErrorLevel 0
+  Goto done
+stage_failed:
+  SetErrorLevel 5
+  Abort
+normal:
   SetRegView 64
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
   StrCmp $0 "" 0 occupied
@@ -80,8 +103,7 @@ Section "MKX Hub"
   StrCmp $0 0 nofolder
   SetOutPath "$INSTDIR"
   SetOverwrite off
-  File "..\dist\MKX-Hub-v${VERSION}\MKX-Hub.exe"
-  File "..\dist\MKX-Hub-v${VERSION}\MKX-Hub.asi"
+  !insertmacro HubPair
   File "..\dist\MKX-Hub-v${VERSION}\Ultimate-ASI-Loader.bin"
   File "..\dist\MKX-Hub-v${VERSION}\LICENSE"
   File "..\dist\MKX-Hub-v${VERSION}\THIRD-PARTY.txt"

@@ -130,6 +130,13 @@ extern "system" fn on_present(viewport: u64, _: u64, _: u64, _: u64) {
         return;
     }
     #[cfg(feature = "in-game-overlay")]
+    if !open && let Some(data) = crate::lab::packet() {
+        PANEL_RENDERER.with_borrow_mut(|renderer| {
+            // SAFETY: this is the current viewport on the presentation thread.
+            unsafe { renderer.paint(swap_chain(viewport), &data, 0) };
+        });
+    }
+    #[cfg(feature = "in-game-overlay")]
     if open {
         let Some((epoch, packet)) = crate::overlay::panel::packet() else {
             return;

@@ -266,6 +266,8 @@ fn owned_header(base: usize, header: usize) -> bool {
 }
 
 pub(crate) fn round(base: usize, snapshot: Option<&calls::RoundSnapshot>, over: u32, series: u32) {
+    #[cfg(feature = "in-game-overlay")]
+    crate::lab::set_playing(false);
     if let Ok(mut cur) = CURRENT.lock()
         && let Some(c) = cur.as_mut()
         && let Some(run) = c.attempt.as_mut()
@@ -497,6 +499,17 @@ pub(crate) fn on_frame() {
         let cur = CURRENT.try_lock().ok()?;
         Some(cur.as_ref()?.header.as_ptr() as usize)
     };
+    #[cfg(feature = "in-game-overlay")]
+    if crate::lab::enabled() {
+        // MKX also starts replays from Recent Matches without a hub-owned file.
+        // Frame Lab only observes playback. Score writes and controls keep their
+        // own header checks below.
+        let valid = now
+            && !FAILED.load(Ordering::Relaxed)
+            && crate::ipc::is_connected()
+            && crate::overlay::live::lab_replay(base);
+        crate::lab::set_playing(valid);
+    }
     crate::advantage::sample(base, now, header);
     if WAS_PLAYING.swap(now, Ordering::Relaxed) != now {
         if now {

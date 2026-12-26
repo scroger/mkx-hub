@@ -47,6 +47,10 @@ pub(crate) fn disconnect() {
 }
 
 const WINDOW: u8 = 16;
+pub(crate) fn help_number() -> u8 {
+    HELP_KEY.load(Ordering::Acquire)
+}
+
 pub(crate) fn configure(settings: mkx_ipc::OverlaySettings) {
     HELP_KEY.store(settings.help.clamp(1, 12), Ordering::Release);
     BINDING.store(
@@ -201,6 +205,10 @@ fn passive_scene(state: u32, online: u32, demo: bool, mode: i32) -> Option<Scene
 
 /// Never infer "menu" from the mere absence of a replay. Recheck the
 /// recorder, the scene and Steam focus before consuming a device event.
+pub(crate) fn lab_replay(base: usize) -> bool {
+    matches!(scene(base), Some(Scene::Replay))
+}
+
 fn scene(base: usize) -> Option<Scene> {
     // SAFETY: only called on the supported game's own UI thread after startup.
     unsafe {

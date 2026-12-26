@@ -23,7 +23,7 @@ fn signed_manifest_is_bound_to_the_key_and_version() {
     assert_ne!(KEYS[0], KEYS[1]);
     assert_eq!(
         manifest("1.2.3", SUMS, SIG, &[KEYS[0], KEY]),
-        Some("0".repeat(64))
+        Some(Package::Archive([0; 32]))
     );
     assert!(manifest("1.2.3", SUMS, SIG, &KEYS).is_none());
     assert!(manifest("1.2.4", SUMS, SIG, &[KEY]).is_none());
@@ -122,7 +122,8 @@ fn installed_pair_must_match_the_unpacked_bytes_before_start() {
         }
         let pending = crate::Pending(Prepared {
             directory,
-            zip,
+            payload: zip,
+            setup_digest: None,
             binaries,
             version: "1.2.3".into(),
             sums: vec![],
@@ -344,4 +345,148 @@ fn cache_requires_consent_and_an_eligible_version() {
     assert!(pending(root.path(), &p).unwrap().is_none());
     assert!(discard(root.path()).is_err());
     assert_eq!(std::fs::read(path).unwrap(), b"foreign");
+}
+
+#[test]
+fn installer_manifest_requires_the_setup_and_both_exact_binaries() {
+    let v = "1.0.0-beta.4";
+    let setup = format!("{}  MKX-Hub-v{v}-Setup.exe\n", "aa".repeat(32));
+    let exe = format!("{}  MKX-Hub.exe\n", "bb".repeat(32));
+    let asi = format!("{}  MKX-Hub.asi\n", "cc".repeat(32));
+    let valid = format!("{setup}{exe}{asi}");
+    let payload = hashes(v, valid.as_bytes()).unwrap();
+    assert_eq!(payload.asset(v), "MKX-Hub-v1.0.0-beta.4-Setup.exe");
+    assert_eq!(
+        payload,
+        Package::Setup {
+            digest: [0xaa; 32],
+            pair: [[0xbb; 32], [0xcc; 32]]
+        }
+    );
+    assert!(hashes("1.0.0-beta.5", valid.as_bytes()).is_none());
+    for bad in [
+        format!("{setup}{exe}"),
+        format!("{setup}{asi}"),
+        format!("{exe}{asi}"),
+        format!("{valid}{exe}"),
+        format!("{valid}{setup}"),
+        format!("{valid}{}  MKX-Hub-v{v}.zip\n", "ff".repeat(32)),
+        valid.replace("MKX-Hub.asi", "../MKX-Hub.asi"),
+        valid.replace("Setup.exe", "Setup.exe.exe"),
+        valid.replace("MKX-Hub.exe", "MKXHub.exe"),
+        valid.replace("aa", "AA"),
+    ] {
+        assert!(hashes(v, bad.as_bytes()).is_none(), "{bad}");
+    }
+}
+
+#[test]
+fn altered_installer_cannot_reach_the_process_or_replacement_step() {
+    let root = tempfile::tempdir().unwrap();
+    let mut payload = tempfile::tempfile_in(root.path()).unwrap();
+    payload.write_all(b"changed").unwrap();
+    let directory = tempfile::tempdir_in(root.path()).unwrap();
+    let prepared = Prepared {
+        directory,
+        payload,
+        setup_digest: Some(Sha256::digest(b"expected").into()),
+        binaries: [[0; 32]; 2],
+        signature: vec![],
+        sums: vec![],
+        version: "1.0.0-beta.4".into(),
+    };
+    let result = crate::Pending(prepared)
+        .apply(|| true, |_, _, _| panic!("unexpected launch"))
+        .unwrap();
+    assert_eq!(result, crate::ResultState::Invalid);
+    assert_eq!(root.path().read_dir().unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated signed NSIS release fixture"]
+fn local_setup_release() {
+    use crate::{Pending, ResultState};
+    use std::fs;
+    let source = std::path::PathBuf::from(std::env::var_os("MKX_TEST_SETUP").unwrap());
+    let key = fs::read_to_string(source.join("test.pub")).unwrap();
+    let version = "1.0.0-beta.4";
+    let installer = "MKX-Hub-v1.0.0-beta.4-Setup.exe";
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("MKX Hub тест");
+    fs::create_dir(&root).unwrap();
+    let mut attempts = vec![];
+    let mut package = stage(
+        &root,
+        version,
+        |name, offset, out| {
+            let data = fs::read(source.join(name))?;
+            if name != installer {
+                assert!(matches!(name, "SHA256SUMS" | "SHA256SUMS.minisig"));
+                return out.write_all(&data);
+            }
+            attempts.push(offset);
+            if attempts.len() == 1 {
+                out.write_all(&data[..123])?;
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            out.write_all(&data[offset as usize..])
+        },
+        &[&key],
+    )
+    .unwrap();
+    assert_eq!(attempts, [0, 123]);
+    assert_eq!(package.path().read_dir().unwrap().count(), 0);
+    package.queue(&root).unwrap();
+    drop(package);
+    assert!(read_pending(&root, version, &KEYS).is_err());
+    let load = || Pending(read_pending(&root, version, &[&key]).unwrap());
+    let deferred = load().apply(|| false, |_, _, _| panic!("busy")).unwrap();
+    assert_eq!(deferred, ResultState::Deferred);
+    for name in [
+        FILES[0],
+        FILES[1],
+        "settings.json",
+        "archive.db",
+        "Uninstall.exe",
+    ] {
+        fs::write(root.join(name), b"keep").unwrap();
+    }
+    for accept in [false, true] {
+        let pending = load();
+        let dir = pending.0.path().to_owned();
+        let result = pending
+            .apply(
+                || true,
+                |exe, v, _| {
+                    assert_eq!(v, version);
+                    assert_eq!(exe, root.join(FILES[0]));
+                    for name in &FILES[..2] {
+                        assert_eq!(
+                            fs::read(root.join(name)).unwrap(),
+                            fs::read(source.join(name)).unwrap()
+                        );
+                    }
+                    accept
+                },
+            )
+            .unwrap();
+        assert!(!dir.exists());
+        if accept {
+            assert_eq!(result, ResultState::Installed);
+        } else {
+            assert_eq!(result, ResultState::RolledBack);
+            for name in &FILES[..2] {
+                assert_eq!(fs::read(root.join(name)).unwrap(), b"keep");
+            }
+        }
+        for name in ["settings.json", "archive.db", "Uninstall.exe"] {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"keep");
+        }
+    }
+    let file = root.join(CACHE);
+    let mut bytes = fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&file, bytes).unwrap();
+    assert!(read_pending(&root, version, &[&key]).is_err());
 }

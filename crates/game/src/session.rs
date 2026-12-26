@@ -135,6 +135,10 @@ impl Session {
             && Self::active(id)
     }
 
+    pub fn frame_lab(self) -> bool {
+        present(&self.name("frame-lab")) && Self::active(self.id.to_le_bytes())
+    }
+
     pub fn dumps_allowed(self) -> bool {
         present(&self.name("active")) && present(&self.name("local-dump"))
     }
@@ -189,6 +193,7 @@ pub struct Desktop {
     _owner: OwnedHandle,
     active: Option<OwnedHandle>,
     dumps: Option<OwnedHandle>,
+    lab: Option<OwnedHandle>,
     dir: PathBuf,
     // Paired lifetime: the timestamped grant protects publication, the
     // session-scoped signal reflects changes before the next profile poll.
@@ -206,12 +211,22 @@ impl Desktop {
             _owner: claim(DESKTOP)?,
             active: None,
             dumps: None,
+            lab: None,
             dir: PathBuf::new(),
             permissions: [None, None],
         })
     }
 
+    pub fn allow_frame_lab(&mut self) -> io::Result<()> {
+        if self.active.is_none() {
+            return Err(io::Error::other("inactive session"));
+        }
+        self.lab = Some(claim(&self.session.name("frame-lab"))?);
+        Ok(())
+    }
+
     pub fn pause(&mut self) {
+        self.lab = None;
         self.dumps = None;
         self.active = None;
         self.permissions = [None, None];

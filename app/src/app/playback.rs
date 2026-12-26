@@ -180,7 +180,9 @@ fn game_closed() -> String {
 }
 
 pub(super) fn play(weak: Weak<MainWindow>, path: PathBuf) {
-    if let Some(ui) = weak.upgrade() {
+    if let Some(ui) = weak.upgrade()
+        && !super::choose_lab(&ui, Some(path.clone()))
+    {
         queue(&ui, path, None);
     }
 }

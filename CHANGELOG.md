@@ -2,6 +2,23 @@
 
 **English** · [Русский](CHANGELOG.ru.md)
 
+## [Unreleased]
+
+## [1.0.0-beta.3] — 2026-12-26
+
+### Highlights
+
+- The hub can use the installer for future updates. Users upgrading from beta.2 do not need to download a ZIP manually.
+- Choose whether to use MKX Frame Lab 1.0 when launching MKX from the hub. Install the mod separately.
+- Frame Lab data is available in replays opened from the hub or the game’s recent matches. The experimental core adds the mod’s own panel, hitboxes and player selection with F10.
+- The F1 guide shows shortcuts for the connected Frame Lab mod.
+- If MKX has ASI mods but no loader, the hub can temporarily disable the mods and connect for one session.
+- If Windows denies access to the game, the hub suggests checking launch permissions and logs the error code.
+
+### Before playing online
+
+Close MKX and start it from the hub without Frame Lab. Entering the online menu does not unload the mod.
+
 ## [1.0.0-beta.2] — 2026-12-25
 
 ### Highlights

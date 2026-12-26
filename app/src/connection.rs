@@ -387,6 +387,15 @@ enum Loader {
 }
 
 fn prepare(retail: &Path, plugin: &Path, bound: bool) -> Result<Loader, String> {
+    prepare_checked(retail, plugin, bound, false)
+}
+
+fn prepare_checked(
+    retail: &Path,
+    plugin: &Path,
+    bound: bool,
+    confirmed_lab: bool,
+) -> Result<Loader, String> {
     config(plugin)?;
     mods::plain(retail)?;
     if (bound && !connected(retail, plugin))
@@ -401,9 +410,16 @@ fn prepare(retail: &Path, plugin: &Path, bound: bool) -> Result<Loader, String> 
             "Conflicting settings or library ({e})."
         )
     })?;
-    if !mkx_game::mods::local_plugins(retail)
-        .map_err(|e| e.to_string())?
-        .is_empty()
+    if confirmed_lab {
+        let local = mkx_game::mods::local_plugins(retail).map_err(|e| e.to_string())?;
+        if local.len() != 1 || !mkx_game::mods::frame_lab(retail) {
+            return Err(unverified_binding());
+        }
+    } else if !(bound
+        && mkx_game::mods::only_frame_lab(retail, mkx_log::loader::SIZE, mkx_log::loader::SHA256))
+        && !mkx_game::mods::local_plugins(retail)
+            .map_err(|e| e.to_string())?
+            .is_empty()
     {
         return Err(tr!(
             "Обнаружены локальные ASI. Перезапустите лаунчер для проверки модов.",
@@ -481,16 +497,121 @@ fn checked_loader(retail: &Path) -> Result<File, String> {
     Ok(f)
 }
 
+fn lock_for_removal(path: &Path) -> std::io::Result<File> {
+    File::options()
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .access_mode(FILE_GENERIC_READ | DELETE)
+        .open(path)
+}
+
+/// A clean loader slot can be used for one session without permanently
+/// enabling unrelated ASIs the next time MKX starts outside the hub.
+pub(crate) fn check_temporary(retail: &Path, plugin: &Path) -> Result<(), String> {
+    config(plugin)?;
+    if mods::exists(&retail.join("dinput8.ini"))? || mods::exists(&retail.join("dinput8.dll"))? {
+        return Err(unverified_binding());
+    }
+    let source = source_plugin(plugin);
+    module_bytes(&source)?;
+    bundled(&source)?;
+    Ok(())
+}
+
+pub(crate) fn sync_temporary(plugin: &Path) -> Result<(), String> {
+    sync_module(&source_plugin(plugin), plugin).map(|_| ())
+}
+
+/// Both new files are exclusive and delete-on-close until the recovery
+/// journal is durable and all approved ASIs have been moved out of the game.
+pub(crate) struct Temporary {
+    ini: File,
+    dll: File,
+    payload: Vec<u8>,
+    config: Vec<u8>,
+}
+
+fn receipt(ini: &File, creating: bool, owner: &[u8]) -> Result<String, String> {
+    let mut ids = loader_marker(ini, creating)?;
+    ids.extend_from_slice(owner);
+    digest(&ids)
+}
+
+impl Temporary {
+    pub(crate) fn reserve(retail: &Path, plugin: &Path) -> Result<Self, String> {
+        let config = config(plugin)?;
+        let payload = bundled(&source_plugin(plugin))?;
+        let ini = create_pending(&retail.join("dinput8.ini"))?;
+        let dll = create_pending(&retail.join("dinput8.dll"))?;
+        Ok(Self {
+            ini,
+            dll,
+            payload,
+            config,
+        })
+    }
+
+    pub(crate) fn id(&self) -> Result<String, String> {
+        receipt(&self.ini, true, &loader_marker(&self.dll, true)?)
+    }
+
+    pub(crate) fn publish(mut self) -> Result<(), String> {
+        self.config.extend(loader_marker(&self.dll, true)?);
+        self.dll
+            .write_all(&self.payload)
+            .and_then(|_| self.dll.sync_all())
+            .map_err(|e| e.to_string())?;
+        self.ini
+            .write_all(&self.config)
+            .and_then(|_| self.ini.sync_all())
+            .map_err(|e| e.to_string())?;
+        super::win::set_delete_on_close(&self.ini, false)?;
+        super::win::set_delete_on_close(&self.dll, false)
+    }
+}
+
+/// A missing DLL is possible if publication was interrupted between the
+/// two handles. A DLL without its matching INI is never ours to delete.
+pub(crate) fn finish_temporary(retail: &Path, plugin: &Path, id: &str) -> Result<(), String> {
+    let ini = retail.join("dinput8.ini");
+    let dll = retail.join("dinput8.dll");
+    let has_dll = mods::exists(&dll)?;
+    let blocked = || {
+        tr!(
+            "Не удалось убрать временный загрузчик. Проверьте dinput8.dll и dinput8.ini. Моды остались в резерве.",
+            "Could not remove the temporary loader. Check dinput8.dll and dinput8.ini. The mods are still backed up."
+        ).to_owned()
+    };
+    if !mods::exists(&ini)? {
+        return if has_dll { Err(blocked()) } else { Ok(()) };
+    }
+    let file = lock_for_removal(&ini).map_err(|_| blocked())?;
+    let owner = binding(&file, &config(plugin)?).ok_or_else(blocked)?;
+    if owner.is_empty() || receipt(&file, false, &owner)? != id {
+        return Err(blocked());
+    }
+    if has_dll {
+        let loader = lock_for_removal(&dll).map_err(|_| blocked())?;
+        if marker(&loader)? != owner
+            || verified(&loader).is_err()
+            || mkx_game::mods::check_libraries(retail).is_err()
+            || !mkx_game::mods::local_plugins(retail).is_ok_and(|v| v.is_empty())
+        {
+            return Err(blocked());
+        }
+        // Keep the ownership record until the DLL is actually gone.
+        super::win::remove_on_close(&loader)?;
+        drop(loader);
+        if mods::exists(&dll)? {
+            return Err(blocked());
+        }
+    }
+    super::win::remove_on_close(&file)
+}
+
 fn detach(retail: &Path, ini: &Path, expected: &[u8]) -> Result<(), String> {
     mods::plain(ini)?;
-    let locked = |path: &Path| {
-        File::options()
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .access_mode(FILE_GENERIC_READ | DELETE)
-            .open(path)
-    };
-    let file = locked(ini).map_err(|e| e.to_string())?;
+    let file = lock_for_removal(ini).map_err(|e| e.to_string())?;
     let owner = binding(&file, expected).ok_or(tr!(
         "Настройки изменились, файл оставлен без изменений",
         "Settings changed. The file was left intact"
@@ -502,7 +623,7 @@ fn detach(retail: &Path, ini: &Path, expected: &[u8]) -> Result<(), String> {
         && mkx_game::mods::check_libraries(retail).is_ok()
         && mkx_game::mods::local_plugins(retail).is_ok_and(|v| v.is_empty())
     {
-        locked(&dll)
+        lock_for_removal(&dll)
             .ok()
             .filter(|f| marker(f).is_ok_and(|id| id == owner) && verified(f).is_ok())
     } else {
@@ -534,15 +655,37 @@ fn create_pending(path: &Path) -> Result<File, String> {
 
 pub(crate) fn change(retail: &Path, plugin: &Path, disconnect: bool) -> Result<(), String> {
     let ini = retail.join("dinput8.ini");
-    let mut bytes = config(plugin)?;
     if disconnect {
-        return detach(retail, &ini, &bytes);
+        return detach(retail, &ini, &config(plugin)?);
     }
+    connect(retail, plugin, false)
+}
+
+pub(crate) fn connect_lab(
+    retail: &Path,
+    app: &Path,
+    confirmed: &mods::Review,
+) -> Result<(), String> {
+    let plugin = active_plugin(app);
+    mods::verify_lab_review(retail, app, confirmed)?;
+    sync_module(&source_plugin(&plugin), &plugin)?;
+    let _access = mkx_game::session::claim_game().map_err(|_| unverified_binding())?;
+    mods::verify_lab_review(retail, app, confirmed)?;
+    connect(retail, &plugin, true)
+}
+
+fn connect(retail: &Path, plugin: &Path, confirmed_lab: bool) -> Result<(), String> {
+    let ini = retail.join("dinput8.ini");
+    let mut bytes = config(plugin)?;
     let dll = retail.join("dinput8.dll");
     // Keep an existing loader locked against replacement until the INI is complete.
     let repair = connected(retail, plugin) && !mods::exists(&dll)?;
-    let loader = prepare(retail, plugin, repair)?;
-    sync_module(&source_plugin(plugin), plugin)?;
+    let loader = prepare_checked(retail, plugin, repair, confirmed_lab)?;
+    if !confirmed_lab {
+        sync_module(&source_plugin(plugin), plugin)?;
+    } else if super::win::checked_pid()?.is_some() {
+        return Err(unverified_binding());
+    }
     // A user may have deleted only the DLL. In that case preserve the exact
     // binding and replace just its ownership suffix through the same handle.
     let mut file = if repair {

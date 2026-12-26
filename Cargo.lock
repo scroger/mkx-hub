@@ -2828,7 +2828,7 @@ dependencies = [
 
 [[package]]
 name = "mkx-archive"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "bcdec_rs",
  "cc",
@@ -2847,7 +2847,7 @@ dependencies = [
 
 [[package]]
 name = "mkx-game"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "ab_glyph",
  "imgui",
@@ -2861,7 +2861,7 @@ dependencies = [
 
 [[package]]
 name = "mkx-hub"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "clipboard-win",
  "image",
@@ -2887,7 +2887,7 @@ dependencies = [
 
 [[package]]
 name = "mkx-ipc"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "mkx-record",
  "serde",
@@ -2896,11 +2896,11 @@ dependencies = [
 
 [[package]]
 name = "mkx-locale"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 
 [[package]]
 name = "mkx-log"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "sha2",
  "tempfile",
@@ -2909,7 +2909,7 @@ dependencies = [
 
 [[package]]
 name = "mkx-plugin"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "mkx-archive",
  "mkx-game",
@@ -2923,7 +2923,7 @@ dependencies = [
 
 [[package]]
 name = "mkx-record"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "mkx-locale",
  "serde",
@@ -2933,7 +2933,7 @@ dependencies = [
 
 [[package]]
 name = "mkx-ui"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "icu_properties",
  "skrifa",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "mkx-update"
-version = "1.0.0-beta.2"
+version = "1.0.0-beta.3"
 dependencies = [
  "minisign-verify",
  "semver",

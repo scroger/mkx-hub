@@ -27,10 +27,20 @@ impl Pending {
     }
 
     pub fn apply(
-        self,
+        mut self,
         idle: impl Fn() -> bool,
         start: impl FnOnce(&Path, &str, &str) -> bool,
     ) -> io::Result<ResultState> {
+        if !idle() {
+            return Ok(ResultState::Deferred);
+        }
+        if let Err(error) = self.0.stage_installer() {
+            return if error.kind() == io::ErrorKind::InvalidData {
+                Ok(ResultState::Invalid)
+            } else {
+                Err(error)
+            };
+        }
         let dir = self.0.path();
         let root = dir.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let mut invalid = false;
