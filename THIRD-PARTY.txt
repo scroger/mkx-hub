@@ -466,7 +466,7 @@ femtovg 0.28.0  [001] [016]
   MIT OR Apache-2.0
   Copyright 2021 Developers of the femtovg project
 
-field-offset 0.3.6  [001] [002]
+field-offset 0.3.8  [001] [002]
   MIT OR Apache-2.0
   Copyright (c) 2016-2021 Diggory Blake, and other contributors.
 
