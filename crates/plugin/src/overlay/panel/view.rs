@@ -25,6 +25,10 @@ fn row_indent(slots: &[usize]) -> f32 {
 
 const MATRIX_ROWS: usize = 5;
 const HISTORY_INSET: usize = 48;
+const RESET_WIDTH: f32 = 2. * FILTER_RESET_WIDTH as f32;
+const HILL_FIELD_STEP: f32 = (1928. - RESET_WIDTH) / 2.;
+const HILL_FIELD_WIDTH: f32 = HILL_FIELD_STEP - 2. * OUTER_GAP as f32;
+const HOME_ROWS: usize = 3;
 const ROWS: usize = (1110 - 306 - HISTORY_INSET - 2 * HEADER_HEIGHT) / (2 * ROW_HEIGHT);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +67,7 @@ enum Target {
     DuelCmd(u8),
     Metric(u8),
     ReturnStats,
-    HistoryPanel(bool),
+    HistoryPanel,
     NextReplay,
     Close,
     Edit(u8),
@@ -71,8 +75,16 @@ enum Target {
     Sort,
     Favorites,
     Groups,
+    MineLeft,
     LeaveSet,
     AllGames,
+    HillPanel,
+    ProfilePanel,
+    ClearScope(u8),
+    ResetSets,
+    ResetHill,
+    MatchKind,
+    PickKind(usize),
     Fighters(bool),
     StepSet(bool),
     ToGame(usize),
@@ -102,6 +114,7 @@ enum Target {
 struct BrowseState {
     caption: String,
     query: Query,
+    player_key: String,
     first: usize,
     selected: Option<u64>,
     focus: Target,
@@ -122,8 +135,19 @@ pub(super) struct View {
     choosing_period: bool,
     samples: Vec<mkx_ipc::overlay::Row>,
     sample_start: usize,
+    home_start: usize,
+    home_selected: Option<u64>,
     sample_return: bool,
     summary: bool,
+    hill_filters: bool,
+    profile_filters: bool,
+    // The editor always contains the displayed name. Resolve an accepted
+    // suggestion to its exact Steam identity only when composing a request.
+    player_key: String,
+    set_key: String,
+    hill_key: String,
+    set_search: String,
+    saved_duel: DuelQuery,
     roster: Option<RosterQuery>,
     duel: Option<DuelQuery>,
     duel_origin: Option<Target>,
@@ -135,7 +159,7 @@ pub(super) struct View {
     custom: bool,
     dates: [String; 2],
     previous: Option<BrowseState>,
-    usage_portrait: Option<i32>,
+    featured_portrait: Option<i32>,
     mode_menu: bool,
     account_menu: bool,
     picker_from_body: bool,
@@ -189,7 +213,7 @@ impl View {
         self.choosing_period = false;
         self.leave_recent();
         self.leave_stats();
-        self.summary = false;
+        self.summary = true;
         self.account_menu = false;
         self.mode_menu = false;
         if let Some((first, offset, id)) = self.library.take() {
@@ -199,6 +223,10 @@ impl View {
         }
         self.stats = None;
         self.query.group = None;
+        self.query.hill_player.clear();
+        self.hill_key.clear();
+        self.query.hill_fighter.clear();
+        self.hill_filters = false;
         self.query.anchor = None;
         self.jump = None;
         self.online = scene == Scene::OnlineMenu;
@@ -246,6 +274,7 @@ impl View {
                     | Watch(_)
                     | Cancel
                     | Groups
+                    | MineLeft
                     | NextReplay
                     | Control(_)
                     | Record(_)
@@ -267,6 +296,7 @@ impl View {
     fn has_match_filters(&self) -> bool {
         let q = &self.query;
         q.recorded
+            || q.kind != 0
             || q.outcome != 0
             || !q.player.is_empty()
             || !q.fighter.is_empty()
@@ -287,6 +317,12 @@ impl View {
             }
         } else {
             let mut query = self.query.clone();
+            if !self.player_key.is_empty() {
+                query.player.clone_from(&self.player_key);
+            }
+            if !self.hill_key.is_empty() {
+                query.hill_player.clone_from(&self.hill_key);
+            }
             if self.home() {
                 query.preview_home = true;
                 query.segment = None;
@@ -295,6 +331,13 @@ impl View {
                 query.group = None;
             } else if self.tab == 3 {
                 query.preview_sets = self.sets_open && self.duel.is_none() && self.roster.is_none();
+                if query.preview_sets {
+                    query.player.clone_from(if self.set_key.is_empty() {
+                        &self.set_search
+                    } else {
+                        &self.set_key
+                    });
+                }
                 if let Some(q) = &self.duel {
                     query.duel = Some(q.clone());
                     return query;
@@ -322,11 +365,12 @@ impl View {
         }
         self.page.detail = None;
         self.sample_return = false;
-        self.summary = false;
+        self.summary = true;
         self.first = old.first;
         self.selected = old.selected;
         self.focus = Some(old.focus);
         self.query = old.query;
+        self.player_key = old.player_key;
         self.pending_row = None;
         self.tab = 3;
         self.card = None;
@@ -463,10 +507,28 @@ impl View {
             });
         }
         if let Some(profile) = page.profile.take() {
+            if self.home() {
+                if profile.position != self.profile.position
+                    || profile.recent.first().map(|r| r.id)
+                        != self.profile.recent.first().map(|r| r.id)
+                {
+                    self.home_start = 0;
+                    self.home_selected = None;
+                }
+                self.home_start = self
+                    .home_start
+                    .min(page.rows.len().saturating_sub(HOME_ROWS));
+            }
             if profile.position != self.profile.position {
+                self.saved_duel = Default::default();
+                self.set_search.clear();
+                self.set_key.clear();
                 self.interval = None;
                 self.sample_start = 0;
             }
+            self.page.mine_left = page.mine_left;
+            self.page.hints = std::mem::take(&mut page.hints);
+            self.page.more_hints = page.more_hints;
             self.page.account_avatar = page.account_avatar;
             self.page.account_label = page.account_label;
             // A picker response contains suggestions only. Retain the disabled
@@ -592,6 +654,10 @@ impl View {
                 self.first = page.offset;
             }
             self.query.group = None;
+            self.query.hill_player.clear();
+            self.hill_key.clear();
+            self.query.hill_fighter.clear();
+            self.hill_filters = false;
             self.query.all = false;
             self.library = None;
         }
@@ -641,7 +707,7 @@ impl View {
                 _ if self.tab == 0 && page.total == 0 && self.query.favorites => {
                     self.selected = None;
                     Some(if self.summary && page.summary.is_some() {
-                        Target::HistoryPanel(true)
+                        Target::HistoryPanel
                     } else if self.has_match_filters() {
                         Target::Clear
                     } else {
@@ -680,13 +746,17 @@ impl View {
             self.selected = page.rows.get(i).map(|r| r.id);
             self.focus = Some(Target::Row(i));
         }
-        if matches!(self.focus, Some(Target::HistoryPanel(_))) && page.summary.is_none() {
+        if matches!(self.focus, Some(Target::HistoryPanel)) && page.summary.is_none() {
             self.focus = Some(Target::Edit(0));
         }
         self.page = page;
     }
     fn leave_set(&mut self) -> Effect {
         self.query.group = None;
+        self.query.hill_player.clear();
+        self.hill_key.clear();
+        self.query.hill_fighter.clear();
+        self.hill_filters = false;
         self.jump = None;
         self.query.all = false;
         if let Some((first, offset, id)) = self.library.take() {
@@ -736,7 +806,7 @@ impl View {
         } else {
             return Effect::None;
         }
-        Effect::Request(Command::Browse)
+        Effect::Request(self.refresh_action())
     }
 
     fn scroll(&mut self, down: bool) -> Effect {
@@ -838,6 +908,20 @@ impl View {
             .and_then(|t| Self::roster_index(page, t).map(|i| (i, t)));
         self.roster = Some(q);
         Effect::Request(self.refresh_action())
+    }
+
+    // Result buttons and table rows share the same bounded, newest-first snapshot.
+    fn focus_latest(&mut self, index: usize) -> Effect {
+        let Some(row) = self.samples.get(index) else {
+            return Effect::None;
+        };
+        self.home_start = self
+            .home_start
+            .min(index)
+            .max((index + 1).saturating_sub(HOME_ROWS));
+        self.home_selected = Some(row.id);
+        self.focus = Some(Target::LatestRow(index));
+        Effect::Draw
     }
 
     fn navigate(&mut self, direction: Action) -> Effect {
@@ -1026,8 +1110,20 @@ impl View {
                 (Some(FullProfile), Action::Up) if recent => {
                     Some(Recent(if lower { 5 } else { 0 }))
                 }
-                (Some(FullProfile | Resume), Action::Down) if recent => Some(LatestRow(0)),
-                (Some(LatestRow(0)), Action::Up) => Some(FullProfile),
+                (Some(FullProfile | Resume | MineLeft), Action::Down)
+                    if !self.samples.is_empty() =>
+                {
+                    return self.focus_latest(self.home_start);
+                }
+                (Some(LatestRow(0) | Star(0) | Watch(0) | Restore(0)), Action::Up) => {
+                    Some(FullProfile)
+                }
+                (Some(LatestRow(i) | Star(i) | Watch(i) | Restore(i)), Action::Up) => {
+                    return self.focus_latest(i - 1);
+                }
+                (Some(LatestRow(i) | Star(i) | Watch(i) | Restore(i)), Action::Down) => {
+                    return self.focus_latest((i + 1).min(self.samples.len().saturating_sub(1)));
+                }
                 _ => None,
             };
         }
@@ -1080,11 +1176,9 @@ impl View {
                     .unwrap_or(start)
             };
             next = match (self.focus, direction) {
-                (Some(Tab(0)), Action::Up) if self.page.summary.is_some() => {
-                    Some(HistoryPanel(self.summary))
-                }
-                (Some(HistoryPanel(_) | ReturnStats | History), Action::Up) => Some(Tab(0)),
-                (Some(HistoryPanel(_) | ReturnStats | History), Action::Down) => {
+                (Some(Tab(0)), Action::Up) if self.page.summary.is_some() => Some(HistoryPanel),
+                (Some(HistoryPanel | ReturnStats | History), Action::Up) => Some(Tab(0)),
+                (Some(HistoryPanel | ReturnStats | History), Action::Down) => {
                     Some(if !self.summary || self.page.summary.is_none() {
                         Edit(0)
                     } else if start < end {
@@ -1097,21 +1191,25 @@ impl View {
                 (Some(Tab(0)), Action::Down) => Some(if start < end {
                     Row(row())
                 } else if self.summary && self.page.summary.is_some() {
-                    HistoryPanel(true)
+                    HistoryPanel
                 } else {
                     Edit(0)
                 }),
-                (Some(Edit(_)), Action::Up) if self.page.summary.is_some() => {
-                    Some(HistoryPanel(false))
-                }
+                (Some(Edit(_)), Action::Up) if self.page.summary.is_some() => Some(HistoryPanel),
                 (Some(Edit(_)), Action::Up) => Some(Tab(0)),
                 (Some(Edit(_)), Action::Down) => Some(Favorites),
                 (
-                    Some(Favorites | Groups | Recorded | Outcome | Sort | Perspective | Clear),
+                    Some(
+                        Favorites | Groups | Recorded | MatchKind | Outcome | Sort | Perspective
+                        | Clear,
+                    ),
                     Action::Up,
                 ) => Some(Edit(0)),
                 (
-                    Some(Favorites | Groups | Recorded | Outcome | Sort | Perspective | Clear),
+                    Some(
+                        Favorites | Groups | Recorded | MatchKind | Outcome | Sort | Perspective
+                        | Clear,
+                    ),
                     Action::Down,
                 ) => Some(if start < end { Row(row()) } else { Tab(0) }),
                 (Some(Row(i)), Action::Right) if self.passive => Some(Row(i)),
@@ -1127,13 +1225,15 @@ impl View {
                         Row(i)
                     },
                 ),
+                (Some(MineLeft), Action::Down) => Some(Row(row())),
+                (Some(MineLeft), Action::Up) => Some(Tab(0)),
                 (Some(Star(i)), Action::Left) => Some(Row(i)),
                 (Some(Row(_)), Action::Left) => Some(Tab(0)),
                 (Some(Star(i)), Action::Right) => Some(Row(i)),
                 (Some(Row(i) | Star(i)), _) if vertical => {
                     let absolute = self.page.offset + i;
                     if !forward && absolute == 0 {
-                        Some(Tab(0))
+                        Some(if self.passive { Tab(0) } else { MineLeft })
                     } else if forward && absolute + 1 >= self.page.total {
                         Some(if !self.passive && self.page.waiting {
                             Cancel
@@ -1163,12 +1263,27 @@ impl View {
         }
         if self.page.detail.is_some() && self.card.is_none() && self.stats.is_none() {
             if matches!(next, Some(Tab(_))) {
-                next = Some(Fighters(false));
+                next = Some(
+                    if self.page.detail.as_ref().is_some_and(|d| d.hill.is_some()) {
+                        HillPanel
+                    } else {
+                        Fighters(false)
+                    },
+                );
             }
             if vertical
                 && matches!(
                     self.focus,
-                    Some(Fighters(_) | LeaveSet | AllGames | StepSet(_) | ToGame(_))
+                    Some(
+                        Fighters(_)
+                            | ClearScope(_)
+                            | ResetHill
+                            | HillPanel
+                            | LeaveSet
+                            | AllGames
+                            | StepSet(_)
+                            | ToGame(_)
+                    )
                 )
             {
                 next = Some(Row(self.first.saturating_sub(self.page.offset)));
@@ -1186,7 +1301,7 @@ impl View {
             };
             Some(self.hits[i].1)
         });
-        if self.tab != 3
+        if self.tab == 0
             && let Some(Row(i) | Star(i)) = self.focus
         {
             self.selected = self.page.rows.get(i).map(|r| r.id);
@@ -1194,8 +1309,15 @@ impl View {
         Effect::Draw
     }
 
+    fn remember_duel(&mut self) {
+        if let Some(d) = self.duel.as_ref().filter(|d| d.grid.is_none()) {
+            self.saved_duel = d.criteria();
+        }
+    }
+
     fn select_section(&mut self, k: u8) {
-        self.usage_portrait = None;
+        self.remember_duel();
+        self.featured_portrait = None;
         self.focus = Some(Target::Section(k));
         self.choosing_period = false;
         self.mode_menu = false;
@@ -1204,6 +1326,7 @@ impl View {
         self.samples.clear();
         self.sample_start = 0;
         self.sets_open = k == 5;
+        self.profile_filters = false;
         self.boards = k == 7;
         self.interval = None;
         self.roster = match k {
@@ -1218,7 +1341,7 @@ impl View {
             _ => None,
         };
         self.duel = match k {
-            3 => Some(DuelQuery::default()),
+            3 => Some(self.saved_duel.clone()),
             4 => Some(DuelQuery::matrix()),
             _ => None,
         };
@@ -1233,6 +1356,7 @@ impl View {
 
     fn duel_command(&mut self, cmd: u8) -> Effect {
         if cmd == 98 {
+            self.remember_duel();
             self.sample_start = 0;
             self.samples.clear();
             self.edit = None;
@@ -1260,6 +1384,7 @@ impl View {
                 }
                 11 | 20..=24 => Target::DuelCmd(p.query.field),
                 4..=6 => Target::DuelCmd(cmd - 3),
+                10 => Target::DuelCmd(1),
                 15 | 16 => {
                     self.edit = Some(7);
                     self.focus.unwrap_or(Target::Edit(7))
@@ -1285,6 +1410,18 @@ impl View {
         }
     }
 
+    fn scope_refresh(&mut self, field: u8) -> Effect {
+        self.focus = Some(Target::Edit(field));
+        if field == 8 {
+            self.sample_start = 0;
+            Effect::Request(self.refresh_action())
+        } else {
+            self.selected = None;
+            self.query.anchor = None;
+            self.refresh()
+        }
+    }
+
     fn edit_char(&mut self, c: char) -> Effect {
         let Some(field) = self.edit else {
             return Effect::None;
@@ -1302,6 +1439,9 @@ impl View {
                 None => return Effect::None,
             },
             6 => &mut self.opponent_search,
+            8 => &mut self.set_search,
+            9 => &mut q.hill_player,
+            10 => &mut q.hill_fighter,
             4 | 5 => &mut self.dates[usize::from(field - 4)],
             2 | 3 => {
                 let draft = self
@@ -1314,12 +1454,18 @@ impl View {
         if c == '\u{8}' {
             s.pop();
         } else if !c.is_control()
-            && ((field < 2 || field == 6 || field == 7) && s.chars().count() < 64
+            && ((field < 2 || (6..=10).contains(&field)) && s.chars().count() < 64
                 || (2..=5).contains(&field) && s.len() < 10 && (c.is_ascii_digit() || c == '.'))
         {
             s.push(c);
         } else {
             return Effect::None;
+        }
+        match field {
+            0 => self.player_key.clear(),
+            8 => self.set_key.clear(),
+            9 => self.hill_key.clear(),
+            _ => {}
         }
         if (2..=3).contains(&field)
             && let Some([from, until]) = &self.date_draft
@@ -1353,6 +1499,8 @@ impl View {
                 q.offset = 0;
             }
             Effect::Request(self.refresh_action())
+        } else if field >= 8 {
+            self.scope_refresh(field)
         } else if field >= 4 {
             Effect::Draw
         } else {
@@ -1467,7 +1615,7 @@ impl View {
             if close {
                 if self.mode_menu {
                     self.mode_menu = false;
-                    self.focus = Some(ChooseMode);
+                    self.focus = Some(if self.tab == 0 { MatchKind } else { ChooseMode });
                     return Effect::Draw;
                 }
                 self.account_menu = false;
@@ -1515,7 +1663,9 @@ impl View {
         }
         let target = match input {
             Input::Scroll(down)
-                if self.tab == 3 && !self.samples.is_empty() && !self.choosing_period =>
+                if (self.tab == 3 || self.home())
+                    && !self.samples.is_empty()
+                    && !self.choosing_period =>
             {
                 PreviewScroll(down)
             }
@@ -1661,11 +1811,7 @@ impl View {
                         self.roster = Some(q.opponent_list());
                         return Effect::Request(self.refresh_action());
                     }
-                    if q.source == 4 {
-                        self.select_section(1);
-                    } else {
-                        self.select_section(0);
-                    }
+                    self.select_section(0);
                     return Effect::Request(self.refresh_action());
                 }
                 if self.tab == 3 && (self.sets_open || self.boards) {
@@ -1720,6 +1866,21 @@ impl View {
             v => v,
         };
         match target {
+            PreviewScroll(down) if self.home() => {
+                self.home_start = if down {
+                    (self.home_start + 1).min(self.samples.len().saturating_sub(HOME_ROWS))
+                } else {
+                    self.home_start.saturating_sub(1)
+                };
+                if let Some(LatestRow(i) | Star(i) | Watch(i) | Restore(i)) = self.focus
+                    && !(self.home_start..self.home_start + HOME_ROWS).contains(&i)
+                {
+                    self.focus = Some(LatestRow(
+                        i.clamp(self.home_start, self.home_start + HOME_ROWS - 1),
+                    ));
+                }
+                return Effect::Draw;
+            }
             PreviewScroll(down) => {
                 self.sample_start = if down {
                     (self.sample_start + 1)
@@ -1752,7 +1913,7 @@ impl View {
                 return Effect::Request(self.refresh_action());
             }
             NextReplay => {
-                self.summary = false;
+                self.summary = true;
                 self.tab = 0;
                 self.focus = Some(Tab(0));
             }
@@ -1769,12 +1930,13 @@ impl View {
                 self.tab = 3;
                 self.select_section(1);
                 if key == 0 {
-                    self.usage_portrait = self.profile.top.get(i).map(|p| p.portrait);
+                    self.profile_mode = 0;
+                    self.featured_portrait = self.profile.top.get(i).map(|p| p.portrait);
                     self.roster = Some(RosterQuery {
-                        source: 4,
+                        source: 1,
                         ..Default::default()
                     });
-                    self.focus = Some(RosterCmd(RosterAction::Source(0)));
+                    self.focus = Some(Section(6));
                 } else {
                     self.roster = Some(RosterQuery {
                         reveal: true,
@@ -1806,10 +1968,12 @@ impl View {
                 });
                 return Effect::Request(self.refresh_action());
             }
-            Recent(i) | LatestRow(i) => {
+            Recent(i) => return self.focus_latest(i),
+            LatestRow(i) => {
                 let Some(row) = self.profile.recent.get(i) else {
                     return Effect::None;
                 };
+                self.home_selected = self.samples.get(i).map(|r| r.id);
                 self.recent_card = Some((row.id, target, Box::new(std::mem::take(&mut self.page))));
                 self.tab = 0;
                 self.focus = None;
@@ -1877,16 +2041,10 @@ impl View {
             DuelCmd(cmd) => return self.duel_command(cmd),
             RosterCmd(action) => {
                 if matches!(action, RosterAction::Source(_)) {
-                    self.usage_portrait = None;
+                    self.featured_portrait = None;
                 }
                 let Some(data) = self.profile.roster.as_deref() else {
                     return Effect::None;
-                };
-                // Keep the comparison toggle distinct from the Launcher tab for D-pad navigation.
-                let action = if action == RosterAction::Source(4) && data.query.source == 4 {
-                    RosterAction::Source(0)
-                } else {
-                    action
                 };
                 match action {
                     RosterAction::Compare(_) if self.unapplied() || self.profile.loading => {
@@ -1928,6 +2086,7 @@ impl View {
                 }
                 self.previous = Some(BrowseState {
                     query: std::mem::take(&mut self.query),
+                    player_key: std::mem::take(&mut self.player_key),
                     first: self.first,
                     selected: self.selected,
                     focus: original_target,
@@ -1951,6 +2110,10 @@ impl View {
                         key = 0;
                     }
                 }
+                if key == mkx_ipc::profile::SETS {
+                    self.query.player.clone_from(&self.set_search);
+                    self.player_key.clone_from(&self.set_key);
+                }
                 self.summary = true;
                 self.query.segment = Some((self.profile.generation, key));
                 self.selected = None;
@@ -1958,9 +2121,9 @@ impl View {
                 self.focus = Some(ReturnStats);
                 return self.refresh();
             }
-            HistoryPanel(summary) => {
+            HistoryPanel => {
                 if self.page.summary.is_some() {
-                    self.summary = summary;
+                    self.summary = !self.summary;
                 }
                 return Effect::Draw;
             }
@@ -1983,7 +2146,7 @@ impl View {
                     self.select_section(0);
                 }
                 if t == 0 {
-                    self.summary = false;
+                    self.summary = true;
                 }
                 self.card = None;
                 if matches!(t, 3 | 4) || matches!(previous, 3 | 4) {
@@ -2033,6 +2196,7 @@ impl View {
                 }
             }
             Close => return Effect::Control(EXIT),
+            MineLeft => return Effect::Request(Command::MineLeft(!self.page.mine_left)),
             Groups => {
                 self.query.anchor = self
                     .last_match
@@ -2047,7 +2211,42 @@ impl View {
                 self.focus = Some(Back);
             }
             StatsPage(down) => return self.input(Input::Scroll(down)),
+            HillPanel => {
+                self.hill_filters = !self.hill_filters;
+                return Effect::Draw;
+            }
+            ProfilePanel => {
+                self.profile_filters = !self.profile_filters;
+                return Effect::Draw;
+            }
+            ResetSets | ClearScope(8) => {
+                self.set_search.clear();
+                self.set_key.clear();
+                self.samples.clear();
+                return self.scope_refresh(8);
+            }
+            ResetHill => {
+                self.query.hill_player.clear();
+                self.hill_key.clear();
+                self.query.hill_fighter.clear();
+                return self.scope_refresh(9);
+            }
+            ClearScope(field) => {
+                match field {
+                    9 => {
+                        self.query.hill_player.clear();
+                        self.hill_key.clear();
+                    }
+                    10 => self.query.hill_fighter.clear(),
+                    _ => return Effect::None,
+                }
+                return self.scope_refresh(field);
+            }
             AllGames => {
+                self.query.hill_player.clear();
+                self.hill_key.clear();
+                self.query.hill_fighter.clear();
+                self.hill_filters = false;
                 if !self.query.all {
                     self.last_hit = self.selected;
                 }
@@ -2123,6 +2322,14 @@ impl View {
                     q.offset = 0;
                     return Effect::Request(self.refresh_action());
                 }
+                if (8..=10).contains(&n) {
+                    self.query.hints = if n == 10 {
+                        HintKind::Fighters
+                    } else {
+                        HintKind::Players
+                    };
+                    return Effect::Request(self.refresh_action());
+                }
                 if n >= 4 {
                     return Effect::Draw;
                 }
@@ -2138,8 +2345,23 @@ impl View {
                     return Effect::None;
                 };
                 self.focus = field.map(Edit);
+                if let Some(index @ 8..=10) = field {
+                    match index {
+                        8 => {
+                            self.set_key.clone_from(&h.key);
+                            self.set_search.clone_from(&h.latest);
+                        }
+                        9 => {
+                            self.hill_key.clone_from(&h.key);
+                            self.query.hill_player.clone_from(&h.latest);
+                        }
+                        _ => self.query.hill_fighter.clone_from(&h.label),
+                    }
+                    return self.scope_refresh(index);
+                }
                 if field == Some(0) {
-                    self.query.player = h.key.clone();
+                    self.player_key.clone_from(&h.key);
+                    self.query.player.clone_from(&h.latest);
                 } else {
                     self.query.fighter = h.label.clone();
                     self.query.fighter_key = h.key.clone();
@@ -2158,6 +2380,16 @@ impl View {
                 self.query.oldest_first ^= true;
                 return self.refresh();
             }
+            MatchKind => {
+                self.mode_menu = true;
+                self.focus = Some(PickKind(self.query.kind as usize));
+            }
+            PickKind(kind) => {
+                self.mode_menu = false;
+                self.focus = Some(MatchKind);
+                self.query.kind = kind as i32;
+                return self.refresh();
+            }
             Outcome => {
                 self.query.outcome = (self.query.outcome + 1) % 6;
                 return self.refresh();
@@ -2167,6 +2399,8 @@ impl View {
                 return self.refresh();
             }
             Clear => {
+                self.player_key.clear();
+                self.focus = Some(Edit(0));
                 self.query = Query {
                     segment: self.query.segment,
                     against: self.query.against,
@@ -2185,6 +2419,7 @@ impl View {
                     }
                     self.previous = Some(BrowseState {
                         query: std::mem::take(&mut self.query),
+                        player_key: std::mem::take(&mut self.player_key),
                         first: self.first,
                         selected: self.selected,
                         focus: target,
@@ -2197,6 +2432,8 @@ impl View {
                     self.query.segment = Some((
                         self.profile.generation,
                         if self.sets_open {
+                            self.query.player.clone_from(&self.set_search);
+                            self.player_key.clone_from(&self.set_key);
                             mkx_ipc::profile::SETS
                         } else {
                             let d = self.duel.as_ref().unwrap();
@@ -2218,6 +2455,10 @@ impl View {
                 {
                     self.library = Some((self.first, self.query.offset, r.id));
                     self.query.group = Some(r.id);
+                    self.query.hill_player.clear();
+                    self.hill_key.clear();
+                    self.query.hill_fighter.clear();
+                    self.hill_filters = false;
                     self.last_hit = None;
                     self.query.anchor = None;
                     self.query.all = false;
@@ -2390,7 +2631,7 @@ impl View {
             if paired {
                 add(dragon + 4);
             }
-            for r in self.samples.iter().take(3) {
+            for r in self.samples.iter().skip(self.home_start).take(HOME_ROWS) {
                 for f in &r.players {
                     add(f.portrait);
                     add(f.variation);
@@ -2517,7 +2758,32 @@ impl View {
                 self.account_layout(&mut canvas);
             } else if self.mode_menu && !self.help {
                 canvas.focus = self.focus;
-                self.modes_layout(&mut canvas);
+                if self.tab == 0 {
+                    self.match_kinds_layout(&mut canvas);
+                } else {
+                    self.modes_layout(&mut canvas);
+                }
+            }
+            if !self.help
+                && let Some(n @ 8..=10) = self.edit
+                && self.query.hints != HintKind::None
+                && !self.page.hints.is_empty()
+            {
+                let (x, y, w) = match n {
+                    8 => (profile::FILTER_LEFT, 588., 950.),
+                    9 => (36., 201., HILL_FIELD_WIDTH),
+                    _ => (36. + HILL_FIELD_STEP, 201., HILL_FIELD_WIDTH),
+                };
+                let area = [x, y, w, 12. + 104. * self.page.hints.len() as f32];
+                canvas.rect(area, PANEL);
+                for (i, hint) in self.page.hints.iter().enumerate() {
+                    canvas.suggestion(
+                        [x + 6., y + 6. + i as f32 * 104., w - 12., 104.],
+                        Target::Hint(i),
+                        hint,
+                    );
+                }
+                canvas.frame(area, GOLD);
             }
             if !self.help
                 && self.binding.is_none()
@@ -2528,7 +2794,14 @@ impl View {
                 canvas.hits.retain(|(_, t)| {
                     matches!(
                         t,
-                        Target::Hint(_) | Target::Edit(_) | Target::Close | Target::Help
+                        Target::Hint(_)
+                            | Target::Edit(_)
+                            | Target::ClearScope(_)
+                            | Target::ResetHill
+                            | Target::ResetSets
+                            | Target::Clear
+                            | Target::Close
+                            | Target::Help
                     )
                 });
             }
@@ -2722,6 +2995,31 @@ impl Canvas<'_, '_> {
         );
     }
 
+    fn filter_reset(&mut self, right: f32, top: f32, height: f32, target: Target, enabled: bool) {
+        let area = [right - RESET_WIDTH, top, RESET_WIDTH, height];
+        let label = self.t("Сбросить", "Reset");
+        if enabled {
+            self.button(area, target, label, false);
+        } else {
+            self.rect(area, CONTROL);
+            self.text(area, label, DISABLED_TEXT, true);
+        }
+    }
+
+    fn panel_toggle(&mut self, area: Rect, t: Target, filters: bool, can_summarize: bool) {
+        let text = if filters {
+            self.t("Сводка", "Summary")
+        } else {
+            self.t("Фильтры", "Filters")
+        };
+        if filters && !can_summarize {
+            self.rect(area, CONTROL);
+            self.text(area, text, DISABLED_TEXT, true);
+        } else {
+            self.button(area, t, text, false);
+        }
+    }
+
     fn button(&mut self, r: Rect, t: Target, label: &str, active: bool) {
         self.hits.push((r, t));
         let focused = self.focus == Some(t);
@@ -2865,7 +3163,7 @@ impl Canvas<'_, '_> {
     fn portrait(&self, id: i32, variation: i32, x: f32, y: f32, size: f32, won: bool) {
         if self.slots.get(id as usize).copied().unwrap_or(0) != 0 {
             self.image(id, x, y, size);
-            self.frame([x, y, size, size], PORTRAIT_EDGE);
+            self.frame([x, y, size, size], if won { GOLD } else { PORTRAIT_EDGE });
         }
         if self.slots.get(variation as usize).copied().unwrap_or(0) != 0 {
             let d = (size * 0.56).min(2. * TRAIT_SIZE as f32 + 6.);
@@ -2904,6 +3202,9 @@ impl Canvas<'_, '_> {
         let mid = y + h / 2.;
         let cx = x + 0.72 * w;
         let solo = r.badge.is_empty();
+        if solo && !r.status.is_empty() && !r.restorable && !r.playing && !r.queued {
+            return;
+        }
         let launch = solo && r.status.is_empty() && !waiting;
         if r.playing {
             let at = if r.queued { x + w * 0.22 } else { cx };
@@ -2976,12 +3277,21 @@ impl Canvas<'_, '_> {
             if !r.missing.is_empty() {
                 self.text([x, y + h / 2. + 24., w, 30.], &r.missing, SECONDARY, true);
             }
-            let width = (self.ui.calc_text_size(&r.badge)[0] + 18.).min(w);
+            let emblem = if r.hill { 34. } else { 0. };
+            let width = (self.ui.calc_text_size(&r.badge)[0] + 18. + emblem).min(w);
             self.rect(
                 [x + (w - width) / 2., center - 46., width, 38.],
                 SELECTED_CONTROL,
             );
-            self.text([x, center - 46., w, 38.], &r.badge, ACCENT, true);
+            if r.hill {
+                self.crown(x + (w - width) / 2. + 9., center - 27.);
+            }
+            self.text(
+                [x + emblem, center - 46., w - emblem, 38.],
+                &r.badge,
+                ACCENT,
+                true,
+            );
         }
         self.score(
             r,
@@ -3045,7 +3355,7 @@ impl Canvas<'_, '_> {
                     portrait_x + portrait * 0.32,
                     middle - portrait * 0.22,
                     portrait * 0.68,
-                    false,
+                    p.won,
                 );
             }
         }
@@ -3075,14 +3385,7 @@ impl Canvas<'_, '_> {
             0.
         };
         if p.mine {
-            let x = start + indent + 7.;
-            let y = middle - row / 2.;
-            for sign in [-1., 1.] {
-                self.list
-                    .add_triangle([x - 6., y], [x + 6., y], [x, y + sign * 6.], color(ink))
-                    .filled(true)
-                    .build();
-            }
+            self.diamond(start + indent + 7., middle - row / 2., ink);
         }
         self.text(
             [
@@ -3141,43 +3444,38 @@ impl Canvas<'_, '_> {
                 );
             }
         }
-        if p.won && p.grouped {
-            let cx = if visible {
-                portrait_x
-            } else {
-                portrait_x + ICON_SIZE as f32
-            };
-            let middle = if visible {
-                middle - portrait / 2.
-            } else {
-                middle
-            };
-            let icon = 2. * ICON_SIZE as f32;
-            let x = cx - icon / 2.;
+    }
+
+    fn diamond(&self, x: f32, y: f32, ink: Color) {
+        for sign in [-1., 1.] {
             self.list
-                .add_circle([cx, middle], icon / 2. + 4., color(BACKGROUND))
+                .add_triangle([x - 6., y], [x + 6., y], [x, y + sign * 6.], color(ink))
                 .filled(true)
                 .build();
-            let points = [
-                (1., 4.),
-                (4.5, 6.5),
-                (7., 2.),
-                (9.5, 6.5),
-                (13., 4.),
-                (11.5, 10.),
-                (2.5, 10.),
-                (1., 4.),
-            ]
-            .map(|(dx, dy)| [x + dx * 2., middle - icon / 2. + dy * 2.]);
-            self.list
-                .add_polyline(points.to_vec(), color(GOLD))
-                .thickness(2.)
-                .build();
-            self.list
-                .add_line([x + 6., middle + 10.], [x + 22., middle + 10.], color(GOLD))
-                .thickness(2.)
-                .build();
         }
+    }
+
+    fn crown(&self, x: f32, middle: f32) {
+        let icon = 28.;
+        let points = [
+            (1., 4.),
+            (4.5, 6.5),
+            (7., 2.),
+            (9.5, 6.5),
+            (13., 4.),
+            (11.5, 10.),
+            (2.5, 10.),
+            (1., 4.),
+        ]
+        .map(|(dx, dy)| [x + dx * 2., middle - icon / 2. + dy * 2.]);
+        self.list
+            .add_polyline(points.to_vec(), color(GOLD))
+            .thickness(2.)
+            .build();
+        self.list
+            .add_line([x + 6., middle + 10.], [x + 22., middle + 10.], color(GOLD))
+            .thickness(2.)
+            .build();
     }
 }
 
@@ -3702,22 +4000,69 @@ impl View {
             false,
         );
     }
+    fn scope_field(&self, c: &mut Canvas, field: u8, [x, y, w, h]: Rect) {
+        let value = match field {
+            8 => &self.set_search,
+            9 => &self.query.hill_player,
+            _ => &self.query.hill_fighter,
+        };
+        let active = self.edit == Some(field);
+        let label = if active {
+            format!("{value}|")
+        } else if !value.is_empty() {
+            value.clone()
+        } else if field == 10 {
+            c.t("Персонаж или вариация", "Character or variation")
+                .into()
+        } else {
+            c.t("Ник или SteamID соперника", "Opponent’s name or Steam ID")
+                .into()
+        };
+        let field_rect = [x, y, w, h];
+        let clear = if value.is_empty() { 0. } else { h };
+        c.rect(field_rect, CONTROL);
+        c.frame(field_rect, if active { GOLD } else { STAT_DIVIDER });
+        c.hits.push(([x, y, w - clear, h], Target::Edit(field)));
+        c.text(
+            [x + 16., y, w - clear - 24., h],
+            &label,
+            if active {
+                GOLD
+            } else if value.is_empty() {
+                SECONDARY
+            } else {
+                TEXT
+            },
+            false,
+        );
+        if clear > 0. {
+            c.link([x + w - h, y, h, h], Target::ClearScope(field), "×", false);
+        }
+    }
     fn set_header(&self, c: &mut Canvas, d: &mkx_ipc::overlay::Detail) {
         use Target::*;
         let r = &d.header;
         let (day, time) = r.compact_date.split_once('\n').unwrap_or((&r.date, ""));
         c.rect([0., 4., 2000., 298.], PANEL);
         c.text(
-            [36., 26., 1050., 74.],
-            &format!("{}   {day}   {time}", c.t("Матчи сета", "Set matches")),
+            [36., 26., if r.hill { 608. } else { 1050. }, 74.],
+            &format!(
+                "{}   {day}   {time}",
+                if r.hill {
+                    r.mode.as_str()
+                } else {
+                    c.t("Матчи сета", "Set matches")
+                }
+            ),
             METADATA,
             false,
         );
         c.button([1890., 26., 74., 74.], LeaveSet, "×", false);
+        let shift = if r.hill { 224. } else { 0. };
         if !r.status.is_empty() {
-            c.text([1086., 26., 382., 74.], &r.status, SEARCH_HIT, true);
+            c.text([1086. - shift, 26., 382., 74.], &r.status, SEARCH_HIT, true);
             c.button(
-                [1480., 26., 390., 74.],
+                [1480. - shift, 26., 390., 74.],
                 AllGames,
                 if self.query.all {
                     c.t("Только найденные", "Found only")
@@ -3727,14 +4072,35 @@ impl View {
                 false,
             );
         }
-        let w = 2. * RESULT_WIDTH as f32;
-        c.player(&r.players[0], 36., 106., 940. - w / 2., 110.);
-        c.player(&r.players[1], 1024. + w / 2., 106., 940. - w / 2., 110.);
-        for (right, x) in [(false, 36.), (true, 1024. + w / 2.)] {
-            c.hits
-                .push(([x, 106., 940. - w / 2., 110.], Fighters(right)));
+        if let Some(h) = &d.hill {
+            let fonts = c.ui.fonts().fonts();
+            let _small = c.ui.push_font(fonts[2]);
+            c.panel_toggle([1662., 33., 208., 60.], HillPanel, self.hill_filters, true);
+            if self.hill_filters {
+                self.scope_field(c, 9, [36., 119., HILL_FIELD_WIDTH, 74.]);
+                self.scope_field(c, 10, [36. + HILL_FIELD_STEP, 119., HILL_FIELD_WIDTH, 74.]);
+                c.filter_reset(
+                    1964.,
+                    119.,
+                    74.,
+                    ResetHill,
+                    !self.query.hill_player.is_empty()
+                        || !self.hill_key.is_empty()
+                        || !self.query.hill_fighter.is_empty(),
+                );
+            } else {
+                c.score_panel(&h.score, 109., 98.);
+            }
+        } else {
+            let w = 2. * RESULT_WIDTH as f32;
+            c.player(&r.players[0], 36., 106., 940. - w / 2., 110.);
+            c.player(&r.players[1], 1024. + w / 2., 106., 940. - w / 2., 110.);
+            for (right, x) in [(false, 36.), (true, 1024. + w / 2.)] {
+                c.hits
+                    .push(([x, 106., 940. - w / 2., 110.], Fighters(right)));
+            }
+            c.result(r, [1000. - w / 2., 106., w, 110.]);
         }
-        c.result(r, [1000. - w / 2., 106., w, 110.]);
         let at = self
             .page
             .rows
@@ -3769,7 +4135,16 @@ impl View {
                 if item.found { SEARCH_HIT } else { SECONDARY },
                 true,
             );
-            c.text([left, 256., step - 8., 36.], &item.running, TEXT, true);
+            let ink = if !r.hill {
+                TEXT
+            } else if item.players.iter().any(|p| p.won && p.mine) {
+                STAT_WIN
+            } else if item.players.iter().any(|p| p.won) {
+                STAT_LOSS
+            } else {
+                SECONDARY
+            };
+            c.text([left, 256., step - 8., 36.], &item.running, ink, true);
             if k == at {
                 c.rect([left, 289., step - 8., 3.], GOLD);
             }
@@ -3980,7 +4355,7 @@ impl View {
     }
 
     fn sample_top(&self) -> f32 {
-        if self.sets_open { 552. } else { 688. }
+        610.
     }
     fn sample_count(&self) -> usize {
         (1100 - self.sample_top() as usize - 2 * HEADER_HEIGHT) / (2 * ROW_HEIGHT)
@@ -3989,7 +4364,7 @@ impl View {
         use Target::*;
         let home = self.home();
         let (rows, a, count, y0) = if home {
-            (&self.samples, 0, 3, 774.)
+            (&self.samples, self.home_start, HOME_ROWS, 738.)
         } else if preview {
             (
                 &self.samples,
@@ -4007,7 +4382,7 @@ impl View {
         };
         let width = 1928.;
         let left = 36.;
-        let header = if home { 0. } else { 2. * HEADER_HEIGHT as f32 };
+        let header = if home { 40. } else { 2. * HEADER_HEIGHT as f32 };
         let height = 2. * ROW_HEIGHT as f32;
 
         let number = left + 2. * (ROW_INSET + DATE_INDENT) as f32;
@@ -4035,7 +4410,7 @@ impl View {
         let indent = row_indent(c.slots);
         let fonts = c.ui.fonts().fonts();
         let body = c.ui.push_font(fonts[1]);
-        if !home {
+        {
             c.list.add_rect_filled_multicolor(
                 [left, y0],
                 [left + width, y0 + header],
@@ -4052,14 +4427,40 @@ impl View {
                     false,
                 );
             }
+            let personal = self.page.mine_left;
+            let p1 = if personal {
+                c.t("Я", "Me")
+            } else {
+                c.t("Игрок 1", "Player 1")
+            };
+            let p2 = if personal {
+                c.t("Соперник", "Opponent")
+            } else {
+                c.t("Игрок 2", "Player 2")
+            };
+            let title_x = first + player - indent - c.ui.calc_text_size(p1)[0];
+            let focused = c.focus == Some(MineLeft) && !self.passive;
+            let ink = if focused {
+                ACCENT
+            } else if personal {
+                TEXT
+            } else {
+                METADATA
+            };
+            if !self.passive {
+                let area = [first, y0, player, header];
+                c.hits.push((area, MineLeft));
+                if focused {
+                    c.frame(area, ACCENT);
+                }
+            }
+            if personal {
+                c.diamond(title_x - 13., y0 + header / 2., ink);
+            }
+            c.text([title_x, y0, player - indent, header], p1, ink, false);
             for (x, w, label) in [
                 (date, first - date - gap, c.t("Дата", "Date")),
-                (
-                    first + player - indent - c.ui.calc_text_size(c.t("Игрок 1", "Player 1"))[0],
-                    player - indent,
-                    c.t("Игрок 1", "Player 1"),
-                ),
-                (second + indent, player - indent, c.t("Игрок 2", "Player 2")),
+                (second + indent, player - indent, p2),
                 (
                     arena,
                     2. * ARENA_WIDTH as f32,
@@ -4081,7 +4482,9 @@ impl View {
             let rect = [left, y, width, height];
             let target = if home { LatestRow(i) } else { Row(i) };
             c.hits.push((rect, target));
-            if !preview && Some(r.id) == self.selected {
+            if (!preview && Some(r.id) == self.selected)
+                || (home && Some(r.id) == self.home_selected)
+            {
                 c.list.add_rect_filled_multicolor(
                     [left, y],
                     [left + width, y + height],
@@ -4190,7 +4593,7 @@ impl View {
                 );
             }
             if !r.badge.is_empty() {
-                c.text([left, y, number - left, height], ">", ACCENT, true);
+                c.text([left, y, number - left, height], ">", TEXT, true);
                 continue;
             }
             if !r.status.is_empty() {
@@ -4265,7 +4668,7 @@ impl View {
                 false,
             );
             c.button(
-                [1320., 132., 208., 60.],
+                [1528., 132., 208., 60.],
                 History,
                 c.t("Вся история", "Full history"),
                 false,
@@ -4280,7 +4683,7 @@ impl View {
         } else {
             ""
         };
-        let w = if segment { 1300. } else { 1520. } - x - 390.;
+        let w = if segment { 1508. } else { 1728. } - x - 390.;
         c.text(
             [
                 x + 390. + (w - c.ui.calc_text_size(caption)[0]).max(0.),
@@ -4293,18 +4696,61 @@ impl View {
             false,
         );
         if show {
-            for (summary, text) in [
-                (false, c.t("Фильтры", "Filters")),
-                (true, c.t("Сводка", "Summary")),
-            ] {
-                let r = [1548. + if summary { 208. } else { 0. }, 132., 208., 60.];
-                if summary && self.feedback.invalid_date() {
-                    c.rect(r, CONTROL);
-                    c.text(r, text, DISABLED_TEXT, true);
-                } else {
-                    c.button(r, HistoryPanel(summary), text, summary == active);
-                }
-            }
+            c.panel_toggle(
+                [1756., 132., 208., 60.],
+                HistoryPanel,
+                !active,
+                !self.feedback.invalid_date(),
+            );
+        }
+    }
+    fn match_kinds(c: &Canvas) -> [&'static str; 8] {
+        if c.english {
+            [
+                "All types",
+                "All online",
+                "King of the Hill",
+                "Online 1v1",
+                "Private",
+                "Local",
+                "Unknown type",
+                "Survivor",
+            ]
+        } else {
+            [
+                "Все типы",
+                "Все онлайн",
+                "Царь горы",
+                "Онлайн 1 на 1",
+                "Приватные",
+                "Локальные",
+                "Без типа",
+                "Последний герой",
+            ]
+        }
+    }
+    fn match_kinds_layout(&self, c: &mut Canvas) {
+        c.hits.clear();
+        let top = if self.history_inset() > 0. {
+            348.
+        } else {
+            292.
+        };
+        let popup = [
+            692.,
+            top,
+            374.,
+            14. + Self::match_kinds(c).len() as f32 * 74.,
+        ];
+        c.rect(popup, PANEL);
+        c.frame(popup, STAT_DIVIDER);
+        for (i, label) in Self::match_kinds(c).iter().enumerate() {
+            c.button(
+                [702., top + 10. + i as f32 * 74., 354., 68.],
+                Target::PickKind(i),
+                label,
+                i == self.query.kind as usize,
+            );
         }
     }
     fn table(&self, c: &mut Canvas) {
@@ -4387,18 +4833,25 @@ impl View {
                 );
             }
             c.button(
-                [450., flags_top, 326., flag_height],
+                [450., flags_top, 230., flag_height],
                 Recorded,
-                c.t("Только с записью", "Recorded only"),
+                c.t("С записью", "Recorded"),
                 q.recorded,
             );
+            let kinds = Self::match_kinds(c);
             c.button(
-                [788., flags_top, 306., flag_height],
+                [692., flags_top, 310., flag_height],
+                MatchKind,
+                kinds[q.kind as usize],
+                q.kind != 0,
+            );
+            c.button(
+                [1014., flags_top, 174., flag_height],
                 Sort,
                 if q.oldest_first {
-                    c.t("Сначала старые", "Oldest first")
+                    c.t("Старые", "Oldest")
                 } else {
-                    c.t("Сначала новые", "Newest first")
+                    c.t("Новые", "Newest")
                 },
                 false,
             );
@@ -4427,27 +4880,38 @@ impl View {
                 ["Моя сторона", "Игрок 1", "Игрок 2", "Игрок из поиска"]
             };
             c.button(
-                [1106., flags_top, 254., flag_height],
+                [1200., flags_top, 242., flag_height],
                 Outcome,
                 outcomes[q.outcome as usize],
                 q.outcome != 0,
             );
             c.button(
-                [1372., flags_top, 334., flag_height],
+                [
+                    1454.,
+                    flags_top,
+                    1964. - RESET_WIDTH - 12. - 1454.,
+                    flag_height,
+                ],
                 Perspective,
                 sides[q.perspective as usize],
                 q.perspective != 0,
             );
-            c.button(
-                [1718., flags_top, 246., flag_height],
+            c.filter_reset(
+                1964.,
+                flags_top,
+                flag_height,
                 Clear,
-                c.t("Сбросить", "Clear"),
-                false,
+                self.has_match_filters()
+                    || q.favorites
+                    || q.perspective != 0
+                    || q.oldest_first
+                    || self.date_draft.is_some(),
             );
         }
         self.list_rows(c, false);
         if self.page.total == 0 {
-            let filtered = self.has_match_filters();
+            let filtered =
+                self.has_match_filters() || !q.hill_player.is_empty() || !q.hill_fighter.is_empty();
             c.text(
                 [36., 568., 1928., 160.],
                 if filtered {
@@ -4473,7 +4937,7 @@ impl View {
             c.text(
                 [36., 1110., 760., 66.],
                 &format!(
-                    "{} – {}   /   {}",
+                    "{}–{} / {}",
                     self.first + 1,
                     (self.first + ROWS).min(self.page.total),
                     self.page.total
@@ -4544,7 +5008,7 @@ impl View {
                 );
             }
         }
-        if q.hints != HintKind::None {
+        if q.hints != HintKind::None && q.group.is_none() {
             let player = q.hints == HintKind::Players;
             let x = if player { 36. } else { 602. };
             let w = suggestion_width(player);
@@ -4808,6 +5272,7 @@ mod tests {
                 Restore(0),
                 Cancel,
                 Groups,
+                MineLeft,
                 Tab(2),
                 NextReplay,
                 Control(PAUSE),
@@ -5002,7 +5467,7 @@ mod tests {
             press(&mut v, Target::Featured(1)),
             Effect::Request(Command::Profile { .. })
         ));
-        assert_eq!(v.roster.unwrap().source, 4);
+        assert_eq!(v.roster.unwrap().source, 1);
         assert!(matches!(press(&mut v, Target::Featured(2)), Effect::None));
     }
 
@@ -5050,6 +5515,32 @@ mod tests {
                 query.picks,
                 [if people { 0 } else { 30 + 5 * last as u8 }, 0]
             );
+        }
+    }
+
+    #[test]
+    fn history_kind_popup_is_keyboard_accessible_and_clears() {
+        let _imgui = lock_imgui();
+        let mut composer = Composer::new().unwrap();
+        for kind in [2, 7] {
+            let mut v = View::default();
+            v.open(Scene::Menu);
+            v.draw(&mut composer, &[]).unwrap();
+            v.focus = Some(Target::MatchKind);
+            v.input(Input::Key(Action::Accept));
+            v.draw(&mut composer, &[]).unwrap();
+            assert_eq!(v.hits.len(), 8);
+            assert!(v.hits.iter().all(|(_, t)| matches!(t, Target::PickKind(_))));
+            for _ in 0..kind {
+                v.input(Input::Key(Action::Down));
+            }
+            v.input(Input::Key(Action::Accept));
+            assert_eq!(v.query.kind, kind);
+            assert!(v.has_match_filters() && !v.mode_menu);
+            v.draw(&mut composer, &[]).unwrap();
+            v.focus = Some(Target::Clear);
+            v.input(Input::Key(Action::Accept));
+            assert!(!v.has_match_filters());
         }
     }
 
@@ -5128,6 +5619,48 @@ mod tests {
     }
 
     #[test]
+    fn home_scroll_follows_visible_rows_without_changing_archive_selection() {
+        use Target::*;
+        let mut v = View::default();
+        v.open(Scene::Menu);
+        v.tab = 4;
+        v.selected = Some(77);
+        v.profile.recent = (0..10)
+            .map(|id| mkx_ipc::profile::Recent {
+                id,
+                ..Default::default()
+            })
+            .collect();
+        v.samples = (91..101)
+            .map(|id| mkx_ipc::overlay::Row {
+                id,
+                ..Default::default()
+            })
+            .collect();
+        v.hits = vec![([0.; 4], Recent(9))];
+        assert!(matches!(v.focus_latest(9), Effect::Draw));
+        assert_eq!(v.home_start, 10 - HOME_ROWS);
+        for i in (0..9).rev() {
+            v.navigate(Action::Up);
+            assert_eq!(v.focus, Some(LatestRow(i)));
+            assert!((v.home_start..v.home_start + HOME_ROWS).contains(&i));
+        }
+        for i in 1..10 {
+            v.navigate(Action::Down);
+            assert_eq!(v.focus, Some(LatestRow(i)));
+            assert!((v.home_start..v.home_start + HOME_ROWS).contains(&i));
+        }
+        for _ in 0..15 {
+            v.input(Input::Scroll(false));
+        }
+        assert_eq!(v.home_start, 0);
+        assert!(matches!(v.focus_latest(9), Effect::Draw));
+        assert_eq!(v.home_start, 10 - HOME_ROWS);
+        assert_eq!(v.selected, Some(77));
+        assert!(matches!(v.focus_latest(10), Effect::None));
+    }
+
+    #[test]
     fn quitality_strip_reserves_full_labels_and_navigates_both_rows() {
         use Target::*;
         use mkx_ipc::overlay::QUITALITY;
@@ -5172,7 +5705,7 @@ mod tests {
     }
 
     #[test]
-    fn recent_match_returns_to_the_same_score_and_preserves_filters() {
+    fn recent_match_focuses_table_then_card_returns_to_the_row_and_preserves_filters() {
         let mut v = View::default();
         v.open(Scene::Replay);
         v.tab = 4;
@@ -5184,12 +5717,24 @@ mod tests {
                 ..Default::default()
             })
             .collect();
+        v.samples = (91..101)
+            .map(|id| mkx_ipc::overlay::Row {
+                id,
+                ..Default::default()
+            })
+            .collect();
         v.page.total = 70;
         v.page.offset = 38;
         for i in 0..10 {
-            let focus = Target::Recent(i);
+            let focus = Target::LatestRow(i);
+            v.hits = vec![([0.; 4], Target::Recent(i))];
+            v.focus = Some(Target::Recent(i));
+            assert!(matches!(v.input(Input::Key(Action::Accept)), Effect::Draw));
+            assert!(v.home() && v.card.is_none() && v.request_query().favorites);
+            assert_eq!(v.home_selected, Some(v.samples[i].id));
+            assert!((v.home_start..v.home_start + HOME_ROWS).contains(&i));
+            assert_eq!(v.focus, Some(focus));
             v.hits = vec![([0.; 4], focus)];
-            v.focus = Some(focus);
             assert!(matches!(
                 v.input(Input::Key(Action::Accept)),
                 Effect::Request(Command::Browse)
@@ -5365,6 +5910,75 @@ mod tests {
                 Effect::Request(_)
             ));
             assert_eq!(v.roster.unwrap().offset, 18 - n);
+        }
+    }
+
+    #[test]
+    fn matchup_tab_remembers_criteria_without_reopening_a_picker_or_matrix() {
+        let mut v = View::default();
+        v.select_section(3);
+        let chosen = DuelQuery {
+            picks: [30, 36],
+            against: Some(21),
+            field: 3,
+            search: "draft".into(),
+            ..Default::default()
+        };
+        v.duel = Some(chosen.clone());
+        v.select_section(5);
+        v.set_search = "Player".into();
+        v.set_key = "76561197960265730".into();
+        v.select_section(4);
+        v.select_section(5);
+        assert_eq!(v.set_search, "Player");
+        assert_eq!(v.set_key, "76561197960265730");
+        v.select_section(3);
+        assert_eq!(v.duel, Some(chosen.criteria()));
+        v.duel = Some(Default::default());
+        v.select_section(1);
+        v.select_section(3);
+        assert_eq!(v.duel, Some(Default::default()));
+    }
+
+    #[test]
+    fn display_name_and_exact_selection_are_independent_in_all_search_fields() {
+        use Target::*;
+        for field in [0, 8, 9] {
+            let mut v = View::default();
+            v.open(Scene::Menu);
+            if field == 8 {
+                v.tab = 3;
+                v.select_section(5);
+            }
+            const ID: &str = "76561197960265730";
+            v.page.hints = vec![mkx_ipc::overlay::Hint {
+                key: ID.into(),
+                latest: "New · Nick".into(),
+                label: "New · Nick · Previous".into(),
+                ..Default::default()
+            }];
+            v.hits = vec![([0.; 4], Edit(field)), ([0.; 4], Hint(0))];
+            v.focus = Some(Edit(field));
+            v.input(Input::Key(Action::Accept));
+            v.focus = Some(Hint(0));
+            v.input(Input::Key(Action::Accept));
+            let display = match field {
+                0 => &v.query.player,
+                8 => &v.set_search,
+                _ => &v.query.hill_player,
+            };
+            assert_eq!(display, "New · Nick");
+            let query = |v: &View| {
+                if field == 9 {
+                    v.request_query().hill_player
+                } else {
+                    v.request_query().player
+                }
+            };
+            assert_eq!(query(&v), ID);
+            v.edit = Some(field);
+            v.edit_char('!');
+            assert_eq!(query(&v), "New · Nick!");
         }
     }
 
@@ -5823,11 +6437,27 @@ mod tests {
                     .collect(),
                 ..Default::default()
             };
-            v.update(page);
+            v.update(page.clone());
             for _ in 0..15 {
                 v.input(Input::Scroll(true));
             }
             assert_eq!(v.sample_start + v.sample_count(), 10);
+            let start = v.sample_start;
+            assert!(matches!(
+                click(&mut v, MineLeft),
+                Effect::Request(Command::MineLeft(true))
+            ));
+            v.update(Page {
+                mine_left: true,
+                ..page
+            });
+            assert!(v.page.mine_left);
+            assert_eq!(v.sample_start, start);
+            assert!(matches!(
+                click(&mut v, MineLeft),
+                Effect::Request(Command::MineLeft(false))
+            ));
+            v.page.mine_left = false;
             if !grouped {
                 assert!(matches!(
                     click(&mut v, Star(9)),
@@ -6047,15 +6677,11 @@ mod tests {
         let last = geometry(&v, Target::Row(4 + ROWS - 1)).unwrap();
         assert!(last[1] + last[3] <= 1110. - 12.);
         let first = geometry(&v, Target::Row(4)).unwrap();
-        for show in [true, false] {
-            v.input(Input::Key(if show { Action::Right } else { Action::Left }));
-            if show {
-                assert_eq!(v.focus, Some(Target::History));
-                v.input(Input::Key(Action::Right));
-                assert_eq!(v.focus, Some(Target::HistoryPanel(false)));
-                v.input(Input::Key(Action::Right));
-            }
-            assert_eq!(v.focus, Some(Target::HistoryPanel(show)));
+        v.input(Input::Key(Action::Right));
+        assert_eq!(v.focus, Some(Target::History));
+        v.input(Input::Key(Action::Right));
+        for show in [false, true, false] {
+            assert_eq!(v.focus, Some(Target::HistoryPanel));
             v.input(Input::Key(Action::Accept));
             v.draw(&mut composer, &[]).unwrap();
             assert_eq!(geometry(&v, Target::Row(4)), Some(first));
@@ -6068,10 +6694,10 @@ mod tests {
         v.input(Input::Key(Action::Down));
         assert_eq!(v.focus, Some(Target::Edit(0)));
         v.input(Input::Key(Action::Up));
-        assert_eq!(v.focus, Some(Target::HistoryPanel(false)));
+        assert_eq!(v.focus, Some(Target::HistoryPanel));
         v.page.summary = None;
         v.draw(&mut composer, &[]).unwrap();
-        assert!(geometry(&v, Target::HistoryPanel(true)).is_none());
+        assert!(geometry(&v, Target::HistoryPanel).is_none());
         assert!(geometry(&v, Target::ReturnStats).is_some());
     }
 
@@ -6120,9 +6746,10 @@ mod tests {
         assert_eq!(v.selected, Some(81));
         assert_eq!(v.first, 80);
         v.page.summary = Some(Default::default());
-        for show in [true, true, false, false] {
-            v.focus = Some(Target::HistoryPanel(show));
-            v.hits = vec![([0., 0., 42., 42.], Target::HistoryPanel(show))];
+        for _ in 0..4 {
+            let show = !v.summary;
+            v.focus = Some(Target::HistoryPanel);
+            v.hits = vec![([0., 0., 42., 42.], Target::HistoryPanel)];
             assert!(matches!(v.input(Input::Key(Action::Accept)), Effect::Draw));
             assert_eq!(v.summary, show);
             assert_eq!(v.query, query);
@@ -6402,6 +7029,116 @@ mod tests {
     }
 
     #[test]
+    fn hill_filters_switch_without_losing_the_rival() {
+        let mut v = View::default();
+        v.open(Scene::Menu);
+        v.query.player = "original".into();
+        v.hill_filters = true;
+        v.edit = Some(9);
+        v.edit_char('A');
+        v.edit = Some(10);
+        v.edit_char('K');
+        assert_eq!(v.query.player, "original");
+        assert_eq!(v.query.hill_player, "A");
+        assert_eq!(v.query.hill_fighter, "K");
+    }
+
+    #[test]
+    fn reset_keeps_the_outer_history_and_closes_suggestions() {
+        use Target::*;
+        let _imgui = lock_imgui();
+        let mut c = Composer::new().unwrap();
+        let mut v = View::default();
+        v.open(Scene::Menu);
+        v.query.player = "outer".into();
+        v.query.favorites = true;
+        v.query.group = Some(42);
+        v.query.all = true;
+        v.hill_filters = true;
+        v.hill_key = "id".into();
+        v.query.hill_player = "rival".into();
+        v.query.hill_fighter = "fighter".into();
+        v.page.detail = Some(mkx_ipc::overlay::Detail {
+            hill: Some(Default::default()),
+            ..Default::default()
+        });
+        v.edit = Some(9);
+        v.query.hints = HintKind::Players;
+        v.page.hints.push(Default::default());
+        v.draw(&mut c, &[]).unwrap();
+        let ([x, y, w, h], _) = *v.hits.iter().find(|(_, t)| *t == ResetHill).unwrap();
+        assert!(matches!(
+            v.input(Input::Pointer(x + w / 2., y + h / 2., true)),
+            Effect::Request(Command::Browse)
+        ));
+        assert!(v.hill_filters && v.query.all && v.query.favorites);
+        assert_eq!(v.query.group, Some(42));
+        assert_eq!(v.query.player, "outer");
+        assert!(v.request_query().hill_player.is_empty() && v.query.hill_fighter.is_empty());
+        assert!(v.edit.is_none() && v.query.hints == HintKind::None);
+        assert_eq!(v.focus, Some(Edit(9)));
+        v.draw(&mut c, &[]).unwrap();
+        assert!(!v.hits.iter().any(|(_, t)| *t == ResetHill));
+    }
+
+    #[test]
+    fn profile_reset_clears_the_current_tab_and_its_preview_only() {
+        use Target::*;
+        let _imgui = lock_imgui();
+        let mut c = Composer::new().unwrap();
+        let mut v = View::default();
+        v.open(Scene::Menu);
+        v.tab = 3;
+        v.profile.generation = 1;
+        v.profile.position = 1;
+        v.profile.count = 1;
+        v.query.player = "outer".into();
+        v.select_section(5);
+        v.profile_filters = true;
+        v.set_search = "name".into();
+        v.set_key = "id".into();
+        v.sample_start = 2;
+        v.samples.push(Default::default());
+        v.draw(&mut c, &[]).unwrap();
+        v.focus = Some(ResetSets);
+        assert!(matches!(
+            v.input(Input::Key(Action::Accept)),
+            Effect::Request(Command::Profile { .. })
+        ));
+        assert!(v.request_query().player.is_empty());
+        assert!(v.set_search.is_empty() && v.samples.is_empty() && v.profile_filters);
+        assert_eq!(v.sample_start, 0);
+        assert_eq!(v.focus, Some(Edit(8)));
+        assert_eq!(v.query.player, "outer");
+
+        v.select_section(3);
+        v.profile_filters = true;
+        let picked = DuelQuery {
+            picks: [1, 6],
+            against: Some(7),
+            ..Default::default()
+        };
+        v.duel = Some(picked.clone());
+        v.profile.duel = Some(Box::new(mkx_ipc::profile::DuelPage {
+            query: picked,
+            ..Default::default()
+        }));
+        v.sample_start = 2;
+        v.samples.push(Default::default());
+        v.draw(&mut c, &[]).unwrap();
+        v.focus = Some(DuelCmd(10));
+        assert!(matches!(
+            v.input(Input::Key(Action::Accept)),
+            Effect::Request(Command::Profile { .. })
+        ));
+        assert_eq!(v.duel, Some(DuelQuery::default()));
+        assert_eq!(v.focus, Some(DuelCmd(1)));
+        assert!(v.samples.is_empty() && v.profile_filters);
+        assert_eq!(v.sample_start, 0);
+        assert_eq!(v.query.player, "outer");
+    }
+
+    #[test]
     fn background_refresh_preserves_the_open_card_and_closes_an_empty_set() {
         let mut v = View::default();
         v.open(Scene::Menu);
@@ -6588,6 +7325,7 @@ mod tests {
             (Action::Left, Target::Row(0)),
             (Action::Down, Target::Row(1)),
             (Action::Up, Target::Row(0)),
+            (Action::Up, Target::MineLeft),
             (Action::Up, Target::Tab(0)),
             (Action::Up, Target::Edit(0)),
         ] {

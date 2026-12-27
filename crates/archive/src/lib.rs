@@ -36,6 +36,8 @@ pub struct Entry {
     pub recording: Recording,
     pub match_id: Option<i64>,
     pub origin: MatchOrigin,
+    /// Local participant slot for a live KOTH observation. In memory only.
+    pub hill_side: Option<u8>,
     pub duplicates: Vec<PathBuf>,
     /// Additional (Steam ID, nickname) pairs from copies of this match.
     pub aliases: Vec<(String, String)>,
@@ -74,6 +76,7 @@ fn read_entry(path: PathBuf) -> Option<Entry> {
         recording: Recording::Available(path),
         match_id: None,
         origin: MatchOrigin::File,
+        hill_side: None,
         meta: summary.meta,
         match_data: summary.match_data,
     })

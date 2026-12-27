@@ -14,28 +14,28 @@ pub(super) struct Triangle {
     pub material: Material,
 }
 
-struct Data(Vec<u8>);
+pub(super) struct Data(pub(super) Vec<u8>);
 impl Data {
-    fn bytes<const N: usize>(&self, i: usize) -> Option<[u8; N]> {
+    pub(super) fn bytes<const N: usize>(&self, i: usize) -> Option<[u8; N]> {
         self.0.get(i..i + N)?.try_into().ok()
     }
-    fn short(&self, i: usize) -> Option<usize> {
+    pub(super) fn short(&self, i: usize) -> Option<usize> {
         Some(usize::from(u16::from_le_bytes(self.bytes(i)?)))
     }
-    fn long(&self, i: usize) -> Option<usize> {
+    pub(super) fn long(&self, i: usize) -> Option<usize> {
         Some(u32::from_le_bytes(self.bytes(i)?) as usize)
     }
-    fn float(&self, i: usize) -> Option<f32> {
+    pub(super) fn float(&self, i: usize) -> Option<f32> {
         let v = f32::from_le_bytes(self.bytes(i)?);
         v.is_finite().then_some(v)
     }
-    fn vec(&self, i: usize) -> Option<V> {
+    pub(super) fn vec(&self, i: usize) -> Option<V> {
         Some(V(self.float(i)?, self.float(i + 4)?, self.float(i + 8)?))
     }
-    fn quat(&self, i: usize) -> Option<Quat> {
+    pub(super) fn quat(&self, i: usize) -> Option<Quat> {
         Some(Quat(self.vec(i)?, self.float(i + 12)?))
     }
-    fn uv(&self, i: usize) -> Option<f32> {
+    pub(super) fn uv(&self, i: usize) -> Option<f32> {
         let bits = self.short(i)?;
         let exp = (bits >> 10) & 31;
         if exp == 31 {

@@ -12,27 +12,22 @@ use slint::winit_030::{
     },
 };
 use slint::{ComponentHandle, Timer};
-use std::time::{Duration, Instant};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
-const INDICATOR: Duration = Duration::from_millis(230);
 // Allow a first scan after moving a library, but never block on a stalled disk.
 const LIMIT: Duration = Duration::from_secs(4);
 
-#[derive(Debug, PartialEq, Eq)]
-enum Step {
-    Wait,
-    Indicate,
-    Show,
+struct Splash {
+    window: SplashWindow,
+    drawn: Rc<Cell<bool>>,
 }
 
-fn step(elapsed: Duration, ready: bool, indicated: bool, limit: Duration) -> Step {
-    if ready || elapsed >= limit {
-        Step::Show
-    } else if !indicated && elapsed >= INDICATOR {
-        Step::Indicate
-    } else {
-        Step::Wait
-    }
+fn can_reveal(elapsed: Duration, ready: bool, drawn: bool, limit: Duration) -> bool {
+    elapsed >= limit || (ready && drawn)
 }
 
 fn center(window: &Window) {
@@ -106,12 +101,27 @@ fn configure(native: &Window) {
     }
 }
 
-fn show_splash(window: &SplashWindow) -> Result<(), slint::PlatformError> {
-    let mut configured = false;
+fn show_splash(ui: &MainWindow) -> Result<Splash, slint::PlatformError> {
+    let window = SplashWindow::new()?;
+    window.set_english(mkx_locale::english());
+    window.set_identity(super::about::identity(mkx_archive::art::about::choice()));
+    window.set_dragon(ui.get_dragon());
+    window.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
+    let drawn = Rc::new(Cell::new(false));
+    let painted = drawn.clone();
+    let main = ui.as_weak();
+    let loader = window.as_weak();
     window.window().on_winit_window_event(move |host, event| {
         match event {
-            WindowEvent::RedrawRequested if !configured => {
-                configured = host.with_winit_window(configure).is_some();
+            WindowEvent::RedrawRequested if !painted.replace(true) => {
+                host.with_winit_window(configure);
+                // Fix the logo at the first paint. Late artwork must not move the title.
+                if let (Some(splash), Some(ui)) = (loader.upgrade(), main.upgrade()) {
+                    splash.set_dragon(ui.get_dragon());
+                }
             }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 host.with_winit_window(center);
@@ -122,78 +132,57 @@ fn show_splash(window: &SplashWindow) -> Result<(), slint::PlatformError> {
     });
     window.show()?;
     window.window().with_winit_window(center);
-    Ok(())
+    Ok(Splash { window, drawn })
 }
 
 pub(super) fn start(ui: &MainWindow, limit: Option<Duration>) {
-    tick(ui.as_weak(), Instant::now(), None, limit.unwrap_or(LIMIT));
+    let started = Instant::now();
+    let splash = show_splash(ui).ok();
+    let weak = ui.as_weak();
+    // Give the event loop its first paint even when the main window is ready.
+    Timer::single_shot(Duration::ZERO, move || {
+        tick(weak, started, splash, limit.unwrap_or(LIMIT))
+    });
 }
 
-fn tick(
-    weak: slint::Weak<MainWindow>,
-    started: Instant,
-    mut splash: Option<SplashWindow>,
-    limit: Duration,
-) {
+fn tick(weak: slint::Weak<MainWindow>, started: Instant, splash: Option<Splash>, limit: Duration) {
     let Some(ui) = weak.upgrade() else { return };
-    // Tray commands and file handoff may already have activated this window.
-    if ui.window().is_visible() {
-        if let Some(window) = splash {
-            let _ = window.hide();
-        }
-        return;
-    }
     let ready = ui.get_mod_dialog()
         || ui.get_section() != Section::Game
         || (!ui.get_preparing() && (!ui.get_game_found() || ui.get_home_ready()));
-    match step(started.elapsed(), ready, splash.is_some(), limit) {
-        Step::Show => {
-            mkx_log::log!(
-                "opening ready={ready} ms={} splash={}",
-                started.elapsed().as_millis(),
-                splash.is_some()
-            );
-            if ui.show().is_err() {
-                mkx_log::log!("opening main window failed");
-                let _ = slint::quit_event_loop();
-            }
-            if let Some(window) = splash {
-                let _ = window.hide();
-            }
+    let drawn = splash.as_ref().is_none_or(|s| s.drawn.get());
+    // Tray commands and file handoff may already have activated this window.
+    if !ui.window().is_visible() {
+        if !can_reveal(started.elapsed(), ready, drawn, limit) {
+            Timer::single_shot(Duration::from_millis(12), move || {
+                tick(weak, started, splash, limit)
+            });
             return;
         }
-        Step::Indicate => {
-            if let Ok(window) = SplashWindow::new() {
-                window.set_english(mkx_locale::english());
-                window.set_identity(super::about::identity(mkx_archive::art::about::choice()));
-                window.set_dragon(ui.get_dragon());
-                window.window().on_close_requested(|| {
-                    let _ = slint::quit_event_loop();
-                    slint::CloseRequestResponse::HideWindow
-                });
-                if show_splash(&window).is_ok() {
-                    splash = Some(window);
-                }
-            }
+        mkx_log::log!(
+            "opening ready={ready} ms={} splash={}",
+            started.elapsed().as_millis(),
+            splash.is_some() && drawn
+        );
+        if ui.show().is_err() {
+            mkx_log::log!("opening main window failed");
+            let _ = slint::quit_event_loop();
         }
-        // Keep the initial layout if the game's logo arrives late.
-        Step::Wait => {}
     }
-    Timer::single_shot(Duration::from_millis(12), move || {
-        tick(weak, started, splash, limit)
-    });
+    if let Some(s) = splash {
+        let _ = s.window.hide();
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn fast_launch_skips_splash_and_slow_launch_has_a_deadline() {
-        assert_eq!(step(Duration::ZERO, true, false, LIMIT), Step::Show);
-        assert_eq!(step(Duration::ZERO, false, false, LIMIT), Step::Wait);
-        assert_eq!(step(INDICATOR, false, false, LIMIT), Step::Indicate);
-        assert_eq!(step(INDICATOR, false, true, LIMIT), Step::Wait);
-        assert_eq!(step(INDICATOR, true, true, LIMIT), Step::Show);
-        assert_eq!(step(LIMIT, false, true, LIMIT), Step::Show);
+    fn first_paint_precedes_even_an_instant_start_without_a_minimum_delay() {
+        assert!(!can_reveal(Duration::ZERO, true, false, LIMIT));
+        assert!(can_reveal(Duration::ZERO, true, true, LIMIT));
+        assert!(!can_reveal(Duration::ZERO, false, true, LIMIT));
+        assert!(can_reveal(LIMIT, false, true, LIMIT));
+        assert!(can_reveal(LIMIT, true, false, LIMIT));
     }
 }

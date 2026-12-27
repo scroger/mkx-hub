@@ -147,7 +147,12 @@ fn label(index: usize, v: usize) -> &'static str {
 }
 
 pub(super) fn opponent_name(o: &Opponent) -> String {
-    let name = mkx_ui::display_nickname(&o.name);
+    let latest = o
+        .aliases
+        .iter()
+        .find(|name| !name.trim().is_empty())
+        .unwrap_or(&o.name);
+    let name = mkx_ui::display_nickname(latest);
     let name = if name.trim().is_empty() {
         tr!("Соперник", "Opponent")
     } else {
@@ -163,6 +168,9 @@ pub(super) fn prepare_opponents(t: &mut Trend, players: Option<&mkx_archive::sea
     if t.opponents.is_empty() {
         return;
     }
+    if let Some(players) = players {
+        attach_aliases(t, players);
+    }
     let mut names = HashMap::<String, usize>::new();
     for rival in t.opponents.values() {
         *names
@@ -172,7 +180,10 @@ pub(super) fn prepare_opponents(t: &mut Trend, players: Option<&mkx_archive::sea
     for rival in t.opponents.values_mut() {
         rival.same_name = names[&opponent_name(rival).to_lowercase()] > 1;
     }
-    let Some(players) = players else { return };
+}
+
+fn attach_aliases(t: &mut Trend, players: &mkx_archive::search::PlayerList) {
+    use std::collections::HashMap;
     let mut by_id: HashMap<_, _> = t.opponents.values_mut().map(|r| (r.id.get(), r)).collect();
     for i in 0..players.count() {
         let Some(p) = players.get(i) else { continue };
@@ -408,15 +419,6 @@ impl Sources {
         }
     }
 
-    fn frequency(&self, i: usize) -> (Option<u64>, Option<u64>, u64) {
-        let local = self
-            .usage
-            .as_ref()
-            .map(|_| self.usage(i).map_or(0, |f| f.registered));
-        let game = self.career(i, 1).map(|r| r.played() as u64);
-        (local, game, local.max(game).unwrap_or_default())
-    }
-
     pub(super) fn page(
         &self,
         mut q: RosterQuery,
@@ -429,7 +431,6 @@ impl Sources {
             opponent.map_or_else(|| t.fighters[i][v], |o| o.fighter(i, v))
         };
         let local = q.source == 0;
-        let compare_usage = q.source == 4;
         let mut rows = Vec::with_capacity(names::ROSTER.len() + 4);
         for i in 0..names::ROSTER.len() {
             let value = if local {
@@ -437,19 +438,11 @@ impl Sources {
             } else {
                 self.career(i, q.source)
             };
-            if compare_usage || value.is_some_and(|r| r.played() > 0) {
-                rows.push((i, 0, value.unwrap_or_default()));
+            if let Some(value) = value.filter(|r| r.played() > 0) {
+                rows.push((i, 0, value));
             }
         }
-        if compare_usage {
-            rows.retain(|&(i, _, _)| self.frequency(i).2 > 0);
-            rows.sort_by_cached_key(|&(i, _, _)| {
-                let (n, _, higher) = self.frequency(i);
-                Reverse((higher, n))
-            });
-        } else {
-            rows.sort_by(|a, b| compare(a.2, b.2, q));
-        }
+        rows.sort_by(|a, b| compare(a.2, b.2, q));
         if let (true, Some(t), Some(key)) = (local, trend, q.expanded) {
             if let Some(pos) = rows
                 .iter()
@@ -479,7 +472,7 @@ impl Sources {
         let note = if total == 0 {
             if local && !note.is_empty() {
                 note
-            } else if !local && !compare_usage && self.game.is_none() {
+            } else if !local && self.game.is_none() {
                 tr!(
                     "Нет данных сохранения MKX. Запустите игру с открытым лаунчером.",
                     "No MKX save data. Start the game with the launcher open."
@@ -492,11 +485,6 @@ impl Sources {
             } else {
                 tr!("Пока нет данных о персонажах.", "No fighter results yet.")
             }
-        } else if compare_usage {
-            tr!(
-                "Онлайн за всё время. Для каждого персонажа берём большее из двух чисел.",
-                "All-time online matches. We use the higher count for each fighter."
-            )
         } else {
             ""
         };
@@ -504,27 +492,13 @@ impl Sources {
             .into_iter()
             .skip(q.offset)
             .take(if desktop { total } else { q.page_size() })
-            .map(|(i, v, r)| {
-                let score = if compare_usage {
-                    let (local, game, higher) = self.frequency(i);
-                    let number = |n: Option<u64>| n.map_or_else(|| "—".into(), |x| x.to_string());
-                    Score {
-                        played: number(local),
-                        wins: number(game),
-                        losses: higher.to_string(),
-                        rate: String::new(),
-                    }
-                } else {
-                    score(Some(r))
-                };
-                RosterRow {
-                    opponent: None,
-                    hint: None,
-                    same_name: false,
-                    key: Trend::fighter_key(i, v),
-                    fighter: self.portrait(i, v, local || compare_usage),
-                    score,
-                }
+            .map(|(i, v, r)| RosterRow {
+                opponent: None,
+                hint: None,
+                same_name: false,
+                key: Trend::fighter_key(i, v),
+                fighter: self.portrait(i, v, local),
+                score: score(Some(r)),
             })
             .collect();
         RosterPage {
@@ -791,7 +765,7 @@ mod tests {
     use mkx_record::career::{Split, Totals};
 
     #[test]
-    fn mkx_rows_and_frequency_do_not_depend_on_the_launchers_period() {
+    fn mkx_rows_do_not_depend_on_the_launchers_period() {
         let split = Split {
             online: Totals { wins: 4, losses: 1 },
             offline: Totals { wins: 1, losses: 2 },
@@ -833,10 +807,7 @@ mod tests {
         assert_eq!(page(2, 0).rows.len(), 1);
         assert_eq!(page(2, 0).rows[0].score.played, "3");
         assert_eq!(page(3, 0).rows[1].score.played, "8");
-        let usage = page(4, 0);
-        let s = &usage.rows[0].score;
-        assert_eq!((&*s.played, &*s.wins, &*s.losses), ("11", "5", "11"));
-        assert_eq!(usage.rows[1].score.losses, "9");
+        assert_eq!(page(1, 0).rows.len(), 2);
     }
 
     #[test]

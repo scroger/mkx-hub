@@ -241,10 +241,105 @@ pub(crate) fn module_path(module: usize) -> Option<PathBuf> {
         .then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])))
 }
 
+// A worker may request a normal tray launch. Only the live session published
+// by the hub after its own preflight can authorize game integration.
+fn wait_for_hub<T>(
+    mut session: impl FnMut() -> Option<T>,
+    mut wait: impl FnMut() -> bool,
+) -> Option<T> {
+    loop {
+        if let Some(active) = session() {
+            return Some(active);
+        }
+        if !wait() {
+            return None;
+        }
+    }
+}
+
+fn start_companion(
+    data: &std::path::Path,
+    module: &std::path::Path,
+    exe: &std::path::Path,
+) -> Option<session::Session> {
+    use mkx_game::{hub_start, mods};
+    use std::io::Read;
+    let mut raw = Vec::new();
+    std::fs::File::open(data.join("settings.json"))
+        .ok()?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    let grant = mkx_ipc::game_start_consent(&raw)?;
+    let retail = exe.parent()?;
+    if !exe.file_name()?.eq_ignore_ascii_case("MK10.exe")
+        || !mods::local_plugins(retail).ok()?.is_empty()
+        || !mods::matches_release(
+            &retail.join("dinput8.dll"),
+            mkx_log::loader::SIZE,
+            mkx_log::loader::SHA256,
+        )
+        .ok()?
+    {
+        return None;
+    }
+    mods::check_libraries(retail).ok()?;
+    version::verify(exe).ok()??;
+    let _image_guard = if session::Desktop::reserved() {
+        None
+    } else {
+        Some(hub_start::launch(&grant, retail, module).ok()?)
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    wait_for_hub(
+        || session::Session::current(data),
+        || {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            true
+        },
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn background_start_requires_a_live_session_and_stops_waiting() {
+    let mut remaining = 3;
+    let none = wait_for_hub(
+        || None::<u32>,
+        || {
+            remaining -= 1;
+            remaining > 0
+        },
+    );
+    assert_eq!(none, None);
+    assert_eq!(remaining, 0);
+    let mut attempts = 0;
+    assert_eq!(
+        wait_for_hub(
+            || {
+                attempts += 1;
+                (attempts == 3).then_some(42)
+            },
+            || true
+        ),
+        Some(42)
+    );
+    assert_eq!(
+        wait_for_hub(|| Some(7), || panic!("already active")),
+        Some(7)
+    );
+}
+
 fn start(module: usize) {
-    let dir = module_path(module)
-        .and_then(|p| p.parent().map(PathBuf::from))
-        .unwrap_or_default();
+    let Some(module) = module_path(module) else {
+        return;
+    };
+    let Some(dir) = module.parent().map(PathBuf::from) else {
+        return;
+    };
     let Ok(shared) = mkx_game::storage::data_root(&dir) else {
         return;
     };
@@ -254,10 +349,12 @@ fn start(module: usize) {
     } else {
         dir
     };
-    let Some(approval) = session::Session::current(&dir) else {
+    let Some(exe) = module_path(0) else { return };
+    let Some(approval) =
+        session::Session::current(&dir).or_else(|| start_companion(&dir, &module, &exe))
+    else {
         return;
     };
-    let Some(exe) = module_path(0) else { return };
     let Some(retail) = exe.parent() else { return };
     let joint = approval.frame_lab();
     if mkx_game::mods::check_libraries(retail).is_err() {

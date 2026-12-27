@@ -1,4 +1,4 @@
-//! Explicit, read-only discovery of MKX's local Steam save slots.
+//! Read-only discovery of Steam slots and recordings in a selected folder.
 use crate::{Saved, import_in};
 use mkx_record::{Replay, mkxr::MAGIC};
 use std::fs;
@@ -108,16 +108,67 @@ pub fn import_all(steam: &Path, archive: &Path) -> io::Result<Report> {
 pub fn import_all_in(steam: &Path, home: &Path, archive: &Path) -> io::Result<Report> {
     let mut report = Report::default();
     visit_slots(steam, |slot| {
-        match slot
-            .ok()
-            .and_then(|raw| import_in(home, archive, &raw).ok())
-        {
-            Some(Saved::Added(_)) => report.added += 1,
-            Some(Saved::Existing(_)) => report.existing += 1,
-            Some(Saved::Updated(_)) => report.updated += 1,
-            None => report.errors += 1,
-        }
+        report.record(
+            slot.ok()
+                .and_then(|bytes| import_in(home, archive, &bytes).ok()),
+        )
     })?;
+    Ok(report)
+}
+
+impl Report {
+    fn record(&mut self, saved: Option<Saved>) {
+        match saved {
+            Some(Saved::Added(_)) => self.added += 1,
+            Some(Saved::Existing(_)) => self.existing += 1,
+            Some(Saved::Updated(_)) => self.updated += 1,
+            None => self.errors += 1,
+        }
+    }
+}
+
+/// Import only direct children. Never walk into backups, trash, or directory links.
+/// Keep one bounded recording in memory and use the single-file validation path.
+pub fn import_folder_in(source: &Path, home: &Path, archive: &Path) -> io::Result<Report> {
+    let source = source.canonicalize()?;
+    if archive.canonicalize().is_ok_and(|dir| dir == source) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut report = Report::default();
+    for item in fs::read_dir(source)? {
+        let Ok(item) = item else {
+            report.errors += 1;
+            continue;
+        };
+        let name = item.file_name();
+        if !Path::new(&name)
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("mkxr"))
+            && !name.to_str().is_some_and(slot)
+        {
+            continue;
+        }
+        let Ok(metadata) = item.metadata() else {
+            report.errors += 1;
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                continue;
+            }
+        }
+        report.record(
+            Replay::read_bytes(&item.path())
+                .ok()
+                .and_then(|bytes| crate::publish::import_selected(home, archive, &bytes).ok()),
+        );
+    }
     Ok(report)
 }
 
@@ -127,6 +178,61 @@ mod tests {
     use mkx_record::Mkxr;
 
     const NATIVE: &[u8] = include_bytes!("../../record/testdata/native-mirror.bin");
+
+    #[test]
+    fn folder_import_is_shallow_repeatable_and_keeps_good_files_after_a_bad_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("data");
+        let archive = tmp.path().join("library");
+        let source = tmp.path().join("incoming");
+        fs::create_dir_all(source.join("backup")).unwrap();
+        fs::create_dir_all(&home).unwrap();
+        let add = || import_folder_in(&source, &home, &archive).unwrap();
+        assert_eq!(add(), Report::default());
+        let file = source.join("Матч.MKXR");
+        let valid = include_bytes!("../../record/testdata/native-preview.bin");
+        let mut sample =
+            Mkxr::from_bytes(include_bytes!("../../record/testdata/v1.0-result.mkxr")).unwrap();
+        sample.game = valid.to_vec();
+        sample.meta.info = Replay::parse(valid).unwrap().info().clone();
+        let bytes = &sample.to_bytes();
+        fs::write(&file, bytes).unwrap();
+        fs::write(source.join("copy.mkxr"), bytes).unwrap();
+        fs::write(source.join("bad.mkxr"), b"broken").unwrap();
+        fs::write(source.join("ignore.mkxr.bak"), bytes).unwrap();
+        fs::write(source.join("backup/game.mkxr"), bytes).unwrap();
+        fs::create_dir(source.join("folder.mkxr")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&file, source.join("link.mkxr")).unwrap();
+        assert_eq!(
+            add(),
+            Report {
+                added: 1,
+                existing: 1,
+                errors: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            add(),
+            Report {
+                existing: 2,
+                errors: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(&fs::read(&file).unwrap(), bytes);
+        assert!(import_folder_in(&archive, &home, &archive).is_err());
+        let entries = crate::sync_in(&home, &archive, false).unwrap().entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].origin, crate::MatchOrigin::Imported);
+        fs::write(source.join("RecentRecording0"), valid).unwrap();
+        fs::write(source.join("RecentRecording1"), NATIVE).unwrap();
+        let report = add();
+        assert_eq!(report.errors, 2);
+        assert_eq!(report.added + report.existing + report.updated, 3);
+        assert_eq!(fs::read(source.join("RecentRecording0")).unwrap(), valid);
+    }
 
     #[test]
     fn all_accounts_ignore_backups_and_preserve_sources() {

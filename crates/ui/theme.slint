@@ -141,7 +141,6 @@ export global Theme {
     out property <color> about-panorama-rule: #77715e79;
     out property <color> about-table-top: #94827067;
     out property <color> about-table-rule: #94827042;
-    out property <color> about-post-line: #a57950;
     out property <color> about-line-halo: #8c82655e;
     out property <color> about-line-tip: #a29472d6;
     out property <color> about-diamond: #d6be8f;
@@ -167,6 +166,13 @@ export global Theme {
     out property <length> about-post-mark: 109px;
     out property <length> about-moon-mark: 125px;
     out property <length> about-panorama-side: 546px;
+    out property <length> about-versus-side: 470px;
+    out property <length> about-versus-gap-small: 13px;
+    out property <length> about-versus-gap: 20px;
+    out property <length> about-versus-bottom: 30px;
+    out property <length> about-smoke-icon-small: 60px;
+    out property <length> about-smoke-icon: 76px;
+    out property <length> about-smoke-title-gap: 13px;
     out property <length> about-notice-wrap-height: 37px;
     out property <length> about-action-height: 38px;
     out property <length> about-panorama-brand-short: 54px;
@@ -187,13 +193,7 @@ export global Theme {
     out property <length> about-mask-action-gap: 32px;
     out property <length> about-notice-gap: 20px;
     out property <length> about-notice-height: 19px;
-    out property <length> about-emblem-short: 80px;
-    out property <length> about-post-emblem: 95px;
-    out property <length> about-moon-emblem: 109px;
-    out property <length> about-post-line-gap: 20px;
-    out property <length> about-post-title-gap: 26px;
     out property <length> about-title-max: 48px;
-    out property <length> about-title-min: 35px;
     out property <length> about-post-facts-gap: 34px;
     out property <length> about-divider-short: 47px;
     out property <length> about-divider-height: 65px;
@@ -241,7 +241,6 @@ export global Theme {
     out property <length> compact-list: 1020px;
     out property <length> compact-arena: 142px;
     out property <length> compact-date: 122px;
-    out property <length> crown-padding: 4px;
     // Archive columns and player labels
     out property <length> date-width: 130px;
     out property <length> date-indent: 26px;
@@ -276,8 +275,6 @@ export global Theme {
     out property <length> mod-span: 28px;
     out property <length> replay-width: 752px;
     out property <length> card-row-height: 100px;
-    out property <length> versus-width: 10px;
-    out property <length> card-score-width: 24px;
     out property <length> editor-height: 382px;
     out property <length> editor-padding: 24px;
     out property <length> move-width: 660px;
@@ -299,7 +296,6 @@ export global Theme {
     out property <length> popup-inset: 3px;
     out property <length> hint-art-inset: 9px;
     out property <length> hint-art-size: 40px;
-    out property <length> hint-art-slot: hint-art-size + 2 * hint-art-inset;
     out property <length> hint-padding: 12px;
     out property <length> hint-top: 7px;
     out property <length> subtitle-offset: 26px;
@@ -316,9 +312,8 @@ export global Theme {
     out property <length> profile-bar: 104px;
     out property <length> boards-short: 274px;
     out property <length> boards-height: 394px;
-    out property <length> summary-short: 78px;
-    out property <length> summary-height: 92px;
     out property <length> history-toggle: 104px;
+    out property <length> filter-reset-width: 96px;
     out property <length> history-nav: 144px;
     out property <length> history-strip: 56px;
 
@@ -343,7 +338,7 @@ export global Theme {
     out property <length> mkx-tab-width: 174px;
     out property <length> profile-selector-width: home-action;
     out property <length> profile-slot: 190px;
-    out property <color> portrait-edge: #645a47;
+    out property <color> portrait-edge: #494b50;
     out property <color> portrait-shine: #2a2c2f;
     out property <length> home-results-heading: 44px;
     out property <length> home-three-rows: 626px;
@@ -353,11 +348,8 @@ export global Theme {
     out property <length> insight-rate-width: 72px;
     out property <length> insight-rate-size: 17px;
     out property <length> period-date-width: 170px;
-    out property <length> board-compact: 350px;
     out property <length> profile-chevron: 20px;
     out property <length> profile-picker: 318px;
-    out property <length> picker-expanded: 180px;
-    out property <length> picker-collapsed: 96px;
 
     out property <color> home-fallback: #000000;
     out property <length> home-margin: 28px;
@@ -381,9 +373,7 @@ export global Theme {
     out property <length> recent-title-size: 19px;
     out property <length> recent-archive: 175px;
 
-    out property <length> set-summary: 64px;
     out property <length> summary-span: 2 * stat-inset;
-    out property <length> sets-action-width: 260px;
     out property <length> overview-compact: 360px;
     out property <length> overview-strip-small: 54px;
     out property <length> overview-strip: 74px;
@@ -407,29 +397,19 @@ export global Theme {
     out property <length> insight-summary: 125px;
 
     out property <length> stats-actions: 162px;
-    out property <length> stats-usage: 222px;
     out property <length> stats-search: 268px;
     out property <length> stats-show-all: 180px;
     out property <length> stats-indent: 60px;
     out property <length> stats-expander: 36px;
-    out property <length> stats-gap: 2px;
     out property <length> stats-row: 76px;
-    out property <length> stats-span: 4 * stats-gap;
-    out property <length> stats-rank: 34px;
     out property <length> stats-action-gap: 5px;
     out property <length> stats-action: 36px;
     out property <length> matchup-icon: 16px;
     out property <length> matchup-stroke: 1.5px;
     out property <length> stats-matches: 106px;
-    out property <length> stats-page-button: 52px;
-    out property <length> stats-page-label: 110px;
 
-    out property <length> matchup-option: 86px;
-    out property <length> matchup-title: 20px;
     out property <length> matchup-clear: 34px;
     out property <length> matchup-summary-small: 50px;
-    out property <length> matchup-summary: 66px;
-    out property <length> matchup-show: 200px;
 
     out property <length> matrix-title-small: 53px;
     out property <length> matrix-title: 56px;
@@ -458,6 +438,7 @@ export global Theme {
     out property <length> set-fixed: 307px;
     out property <length> set-scrubber: 42px;
     out property <length> set-padding: 18px;
+    out property <length> kind-choice-min: 134px;
     out property <length> set-heading: 62px;
     out property <length> set-timeline: 44px;
     out property <length> set-jump-width: 82px;

@@ -11,6 +11,8 @@ fn layout(scene: about::Scene) -> crate::ui::AboutLayout {
         about::Scene::Panorama => AboutLayout::Panorama,
         about::Scene::Crossroads => AboutLayout::Crossroads,
         about::Scene::Mask => AboutLayout::Mask,
+        about::Scene::Versus => AboutLayout::Versus,
+        about::Scene::Smoke => AboutLayout::Smoke,
     }
 }
 
@@ -26,7 +28,8 @@ pub(super) fn identity(pick: about::Choice) -> crate::ui::HubStyle {
         _ if pick.color => HubStyle::Secret,
         Scene::Moon => HubStyle::Moon,
         Scene::Mask => HubStyle::Mask,
-        Scene::Crossroads => HubStyle::Crossroads,
+        Scene::Crossroads | Scene::Smoke => HubStyle::Crossroads,
+        Scene::Versus => HubStyle::Panorama,
     }
 }
 
@@ -38,6 +41,7 @@ pub(super) fn bind(ui: &MainWindow, assets: Option<PathBuf>, generation: i32) {
     ui.set_about_color_ready(false);
     ui.set_about_loading(false);
     ui.set_about_failed(false);
+    ui.set_about_versus(false);
     ui.set_about_width(0);
     ui.set_about_height(0);
     let target = ui.as_weak();
@@ -45,6 +49,11 @@ pub(super) fn bind(ui: &MainWindow, assets: Option<PathBuf>, generation: i32) {
         let Some(ui) = target.upgrade() else { return };
         let Some(folder) = assets.clone() else { return };
         let (w, h) = about::size(width as u32, height as u32);
+        let requested = ui.get_requested_versus();
+        let mut pick = about::choice();
+        if requested {
+            pick.scene = about::Scene::Versus;
+        }
         let reveal = ui.get_living_color() && ui.get_animations();
         let weak = target.clone();
         ui.set_about_loading(true);
@@ -57,7 +66,7 @@ pub(super) fn bind(ui: &MainWindow, assets: Option<PathBuf>, generation: i32) {
                     &folder,
                     w,
                     h,
-                    about::choice(),
+                    pick,
                     pixels.make_mut_bytes(),
                     color.as_mut().map(|p| p.make_mut_bytes()),
                 );
@@ -67,11 +76,14 @@ pub(super) fn bind(ui: &MainWindow, assets: Option<PathBuf>, generation: i32) {
                     }
                     // A first visit may still be waiting on this job. Publish
                     // only a matching image, so resizing cannot reveal stale art.
-                    if (width, height) != (ui.get_sky_width(), ui.get_sky_height()) {
+                    if (width, height) != (ui.get_sky_width(), ui.get_sky_height())
+                        || requested != ui.get_requested_versus()
+                    {
                         ui.set_about_loading(false);
                         return;
                     }
                     if let Some((scene, paired)) = ready {
+                        ui.set_about_failed(false);
                         ui.set_about_width(width);
                         ui.set_about_height(height);
                         ui.set_about_color_ready(reveal);
@@ -82,20 +94,19 @@ pub(super) fn bind(ui: &MainWindow, assets: Option<PathBuf>, generation: i32) {
                                 .unwrap_or_default(),
                         );
                         ui.set_about_layout(layout(scene));
-                        ui.set_about_identity(identity(about::Choice {
-                            scene,
-                            ..about::choice()
-                        }));
+                        ui.set_about_identity(identity(about::Choice { scene, ..pick }));
                         ui.set_about_sky(Image::from_rgb8(pixels));
                     } else {
                         ui.set_about_sky(Image::default());
                         ui.set_about_color(Image::default());
                         ui.set_about_failed(true);
                     }
+                    ui.set_about_versus(requested);
                     ui.set_about_loading(false);
                 });
             });
         if task.is_err() {
+            ui.set_about_versus(requested);
             ui.set_about_loading(false);
             ui.set_about_failed(true);
         }
@@ -107,6 +118,25 @@ mod tests {
     use super::*;
     use crate::ui::HubStyle;
     use about::Scene;
+
+    #[test]
+    fn late_profile_is_applied_before_the_next_visit_not_over_visible_artwork() {
+        let _window = super::super::install_test_window();
+        let ui = MainWindow::new().unwrap();
+        ui.set_section(crate::ui::Section::About);
+        assert!(!ui.get_requested_versus());
+        ui.set_about_sky(Image::from_rgb8(SharedPixelBuffer::new(1, 1)));
+        ui.set_prefer_versus(true);
+        assert!(!ui.get_requested_versus());
+        ui.set_section(crate::ui::Section::Game);
+        assert!(ui.get_requested_versus());
+        ui.set_about_versus(true);
+        ui.set_section(crate::ui::Section::About);
+        assert!(ui.get_requested_versus());
+        ui.set_prefer_versus(false);
+        assert!(!ui.get_requested_versus());
+    }
+
     #[test]
     fn only_visible_easter_eggs_override_scene_branding() {
         for (scene, normal) in [
@@ -114,6 +144,8 @@ mod tests {
             (Scene::Mask, HubStyle::Mask),
             (Scene::Panorama, HubStyle::Panorama),
             (Scene::Crossroads, HubStyle::Crossroads),
+            (Scene::Versus, HubStyle::Panorama),
+            (Scene::Smoke, HubStyle::Crossroads),
         ] {
             for bits in 0..16 {
                 let pick = about::Choice {

@@ -1,3 +1,5 @@
+import { FilterReset, Suggestion } from "../../crates/ui/search.slint";
+import { PanelToggle, ScopeSearch, Summary, ProfileScore } from "profile.slint";
 import { Button } from "../../crates/ui/controls.slint";
 import { MatchRow, MatchFooter, MatchLine, MatchCard, MatchItem, PlayerCell, Score, Locale } from "../../crates/ui/matches.slint";
 import { Theme } from "../../crates/ui/theme.slint";
@@ -42,6 +44,15 @@ component Stats inherits VerticalLayout {
 export component SetWindow inherits Rectangle {
     in property <[image]> art;
     in property <MatchItem> head;
+    in property <ProfileScore> hill-score;
+    in-out property <string> player;
+    in-out property <string> player-key;
+    in-out property <string> fighter;
+    callback lookup(bool,string)->[Suggestion];
+    callback search();
+    in property <bool> mine-left;
+    callback change-side(bool);
+    in-out property <bool> hill-filters;
     in property <[MatchItem]> items;
     in property <[SetStat]> left-stats;
     in property <[SetStat]> right-stats;
@@ -68,7 +79,7 @@ export component SetWindow inherits Rectangle {
     property <int> first: clamp(at - start - floor(visible-rows / 2), 0, max(0,items.length - visible-rows));
     property <bool> long: count > 9;
     property <MatchItem> current: items[at - start];
-    property <bool> playable: current.status == "" && !busy;
+    property <bool> playable: root.count>0 && current.status == "" && !busy;
     changed layer => {
         if self.layer == 0 {
             keys.focus();
@@ -78,8 +89,9 @@ export component SetWindow inherits Rectangle {
         enabled: root.layer == 0;
         init => {self.focus();}
         key-pressed(event) => {
+            if root.count==0 {return reject;}
             if event.text == Key.Return {if !event.repeat {root.layer=1;} return accept;}
-            if event.text=="f" || event.text=="F" {root.layer=2;return accept;}
+            if !root.head.hill && (event.text=="f" || event.text=="F") {root.layer=2;return accept;}
             if event.text == Key.Home {root.go(0);return accept;}
             if event.text == Key.End {root.go(root.count - 1);return accept;}
             if event.text == Key.UpArrow || event.text == Key.LeftArrow {root.go(root.at - 1);return accept;}
@@ -91,18 +103,54 @@ export component SetWindow inherits Rectangle {
         }
         Surface {
             width: min(parent.width - Theme.set-span, Theme.set-limit);
-            height: min(parent.height - Theme.set-vspan, Theme.set-fixed + (root.long ? Theme.set-scrubber : 0px) + min(root.visible-rows,root.items.length)*Theme.row-height);
+            height: min(parent.height - Theme.set-vspan, Theme.set-fixed + (root.long ? Theme.set-scrubber : 0px) + min(root.visible-rows,root.head.hill ? root.head.total : root.items.length)*Theme.row-height);
             VerticalLayout {
                 padding: Theme.set-padding; spacing: Theme.gap;
                 HorizontalLayout {
                     height: Theme.control-height; spacing: Theme.gap;
-                    Label { text: Locale.text("Матчи сета", "Set matches"); font-weight: Theme.semibold; }
+                    Label { text: root.head.hill ? root.head.mode : Locale.text("Матчи сета", "Set matches"); font-weight: Theme.semibold; }
                     Label { text: Locale.day-label(root.head.day) + "   " + root.head.clock; horizontal-stretch: 1; color: Theme.secondary; }
                     Label { text: root.head.status; color: Theme.search-hit; }
                     if root.head.status != "": Cmd { text: root.all ? Locale.text("Только найденные","Found only") : Locale.text("Все матчи","All matches"); clicked => {root.toggle();keys.focus();} }
-                    Cmd { text: "×"; accessible-label: Locale.text("Закрыть сет","Close set"); clicked => { root.close(); } }
+                    if root.head.hill: PanelToggle {
+                        modal:true;filters:root.hill-filters;
+                        change(v)=>{root.hill-filters=v;keys.focus();}
+                    }
+                    Cmd {
+                        text: "×";
+                        accessible-label: root.head.hill ? Locale.text("Закрыть сессию","Close session") : Locale.text("Закрыть сет","Close set");
+                        clicked => { root.close(); }
+                    }
                 }
-                Rectangle {
+                if root.head.hill && !root.hill-filters: Summary {
+                    height:Theme.set-heading;score:root.hill-score;
+                }
+                if root.head.hill && root.hill-filters: Surface {
+                    height:Theme.set-heading;z:2;
+                    property <length> field-width:(self.width - 4*Theme.gap - Theme.filter-reset-width)/2;
+                    property <length> popup-height:root.height - Theme.set-vspan - 2*Theme.set-heading - Theme.control-height;
+                    opponent := ScopeSearch {
+                        x:Theme.gap;y:(parent.height - self.height)/2;width:parent.field-width;
+                        value <=> root.player;player-key <=> root.player-key;art:root.art;
+                        room:parent.popup-height;
+                        lookup(s)=>{return root.lookup(false,s);}
+                        search=>{root.search();}
+                    }
+                    character := ScopeSearch {
+                        x:opponent.x + opponent.width + Theme.gap;y:opponent.y;width:parent.field-width;
+                        value <=> root.fighter;art:root.art;fighter:true;
+                        room:parent.popup-height;
+                        lookup(s)=>{return root.lookup(true,s);}
+                        search=>{root.search();}
+                    }
+                    FilterReset {
+                        x:parent.width - Theme.gap - self.width;y:opponent.y;
+                        dialog-action:true;
+                        enabled:root.layer==0 && (root.player!="" || root.player-key!="" || root.fighter!="");
+                        clicked=>{opponent.clear();character.clear();root.search();keys.focus();}
+                    }
+                }
+                if !root.head.hill: Rectangle {
                     height: Theme.set-heading;
                     Score { width: Theme.result-width; item: root.head; }
                     for p[i] in [root.head.p1,root.head.p2]: PlayerCell {
@@ -134,7 +182,9 @@ export component SetWindow inherits Rectangle {
                         border-color: root.at == root.start + i ? Theme.accent : Theme.border;
                         VerticalLayout {
                             Label { text: "№" + item.number; color: item.found ? Theme.search-hit : Theme.secondary; font-size: Theme.label-size; horizontal-alignment: center; }
-                            Label { text: item.running; horizontal-alignment: center; font-weight: Theme.semibold; }
+                            Label { text: item.running; horizontal-alignment: center; font-weight: Theme.semibold;
+                                font-size:root.head.hill ? Theme.caption-size : Theme.body-size;
+                                color:!root.head.hill ? Theme.text : item.p1.won || item.p2.won ? ((item.p1.mine && item.p1.won) || (item.p2.mine && item.p2.won) ? Theme.stat-win : Theme.stat-loss) : Theme.secondary; }
                         }
                         jump := TouchArea { clicked => {root.go(root.start+i);keys.focus();} }
                     }
@@ -146,10 +196,11 @@ export component SetWindow inherits Rectangle {
                     LineEdit { width: Theme.set-jump-width; placeholder-text: "№"; input-type: number; accepted => {if self.text.is-float() {root.find-number(self.text.to-float()); self.text="";keys.focus();}} }
                     Label { text: (root.at + 1) + " / " + root.count; }
                 }
-                MatchLine {heading:true;in-set:true;art:root.art;}
+                MatchLine {heading:true;in-set:true;art:root.art;side-control:true;mine-left:root.mine-left;change-side(on)=>{root.change-side(on);keys.focus();}}
                 Rectangle {
                     vertical-stretch: 1;
                     clip: true;
+                    if root.count==0: Label {text:Locale.text("Совпадений нет. Измените фильтры.","No matches. Change the filters.");horizontal-alignment:center;}
                     scroll := TouchArea {scroll-event(e) => {root.go(root.at + (e.delta-y < 0px ? 1 : -1));return accept;}
                     for item[i] in root.items: MatchRow {
                         y: (i - root.first)*Theme.row-height;
@@ -173,8 +224,8 @@ export component SetWindow inherits Rectangle {
                 HorizontalLayout {
                     height: Theme.control-height; spacing:Theme.gap;
                     MatchFooter {
-                        valid:true; item:root.current; outcome:root.outcome;
-                        counts: Locale.text("Матчей: ","Matches: ") + root.head.total;
+                        valid:root.count>0; item:root.current; outcome:root.outcome;
+                        counts: Locale.row-range(root.start + root.first, root.start + root.first + root.visible-rows, root.count);
                         horizontal-stretch:1;
                     }
                     Cmd {icon:@image-url("../../crates/ui/play.svg"); text:Locale.text("Смотреть","Watch");primary:true;

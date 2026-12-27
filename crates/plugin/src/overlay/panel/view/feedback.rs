@@ -848,6 +848,8 @@ mod tests {
                 reduce_motion: true,
                 ..Default::default()
             });
+            assert!(v.summary);
+            v.summary = false;
             v.first = 2;
             v.selected = Some(5);
             v.edit = Some(2);
@@ -865,11 +867,7 @@ mod tests {
                 panic!()
             };
             assert_eq!(msg.starts_with("Enter"), english);
-            assert!(
-                !v.hits
-                    .iter()
-                    .any(|entry| entry.1 == Target::HistoryPanel(true))
-            );
+            assert!(!v.hits.iter().any(|entry| entry.1 == Target::HistoryPanel));
             let clear = v.hits.iter().find(|h| h.1 == Target::Clear).unwrap().0;
             for (x, y, click) in [(clear[0] + 3., clear[1] + 3., false), (1850., 156., true)] {
                 v.input(Input::Pointer(x, y, click));
@@ -900,11 +898,7 @@ mod tests {
             assert!(matches!(v.input(Input::Char('6')), Effect::Draw));
             v.draw(&mut c, &[]).unwrap();
             assert!(v.date_draft.is_none() && v.feedback.toast.is_none());
-            assert!(
-                v.hits
-                    .iter()
-                    .any(|entry| entry.1 == Target::HistoryPanel(true))
-            );
+            assert!(v.hits.iter().any(|entry| entry.1 == Target::HistoryPanel));
             assert_eq!((v.first, v.selected), (2, Some(5)));
             v.input(Input::Char('\u{8}'));
             assert!(matches!(

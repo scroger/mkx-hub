@@ -565,19 +565,65 @@ fn scan(
                 recording: super::Recording::Available(dir.join(name)),
                 match_id: Some(row.get(7)?),
                 origin,
+                hill_side: None,
                 meta,
                 match_data: match_data(row.get(2)?)?,
             },
             row.get(4)?,
         ));
     }
+    let mut entries = super::unique(entries);
+    let mut unavailable = super::trash::unavailable(tx, Some((dir, folder)))?;
+    hill_sides(tx, entries.iter_mut().chain(&mut unavailable))?;
     Ok(Snapshot {
-        entries: super::unique(entries),
-        unavailable: super::trash::unavailable(tx, Some((dir, folder)))?,
+        entries,
+        unavailable,
         refreshed,
         skipped,
         recovered: false,
     })
+}
+
+/// A spectator can see two valid Steam IDs without playing either side.
+/// Resolve the same receipts as personal statistics once per archive snapshot.
+pub(super) fn hill_sides<'a>(
+    tx: &Connection,
+    entries: impl Iterator<Item = &'a mut Entry>,
+) -> Result<()> {
+    let mut pending: HashMap<_, _> = entries
+        .filter(|e| {
+            e.origin == crate::MatchOrigin::Observed
+                && mkx_record::match_data::is_room(e.match_data.as_ref().and_then(MatchData::mode))
+        })
+        .filter_map(|e| Some((e.match_id?, e)))
+        .collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut query = tx.prepare(
+        "SELECT o.match_id,p.steam_id FROM observations o JOIN profiles p ON p.id=o.profile_id
+         WHERE o.profile_id IS NOT NULL",
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let Some(entry) = pending.get_mut(&id) else {
+            continue;
+        };
+        let side = u64::try_from(row.get::<_, i64>(1)?)
+            .ok()
+            .and_then(|id| mkx_record::history::SteamId::try_from(id).ok())
+            .and_then(|owner| owner.side(&entry.meta.players))
+            .map(|slot| slot as u8);
+        if side.is_none() || (entry.hill_side.is_some() && entry.hill_side != side) {
+            // Conflicting receipts must not silently switch a group's owner.
+            entry.hill_side = None;
+            pending.remove(&id);
+        } else {
+            entry.hill_side = side;
+        }
+    }
+    Ok(())
 }
 
 /// Use when recordings and history share a directory.

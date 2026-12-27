@@ -4,7 +4,8 @@ use mkx_archive::Entry;
 use mkx_locale::tr;
 use notify::{RecursiveMode, Watcher};
 use slint::Weak;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -84,37 +85,44 @@ pub(crate) struct Update {
 }
 
 pub(crate) struct Library {
-    requests: Sender<bool>,
+    requests: Arc<Sender<bool>>,
     pub(crate) results: Receiver<Update>,
-    _watch: Option<notify::RecommendedWatcher>,
+}
+
+// The worker owns the watcher. A strong sender in its callback would keep
+// receiver.recv() alive after the window switches to another library.
+fn watch(dir: &Path, changes: std::sync::Weak<Sender<bool>>) -> Option<notify::RecommendedWatcher> {
+    if changes.strong_count() == 0 || std::fs::create_dir_all(dir).is_err() {
+        return None;
+    }
+    let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+        // SQLite writes to the same folder. Only recordings invalidate the list.
+        if let Ok(event) = result
+            && (event.need_rescan()
+                || event.paths.iter().any(|p| {
+                    p.extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("mkxr"))
+                }))
+            && let Some(requests) = changes.upgrade()
+        {
+            let _ = requests.send(false);
+        }
+    })
+    .ok()?;
+    watcher.watch(dir, RecursiveMode::NonRecursive).ok()?;
+    Some(watcher)
 }
 
 impl Library {
     pub(crate) fn start(dir: PathBuf, window: Weak<MainWindow>) -> Self {
         let (requests, receiver) = mpsc::channel();
         let (sender, results) = mpsc::channel();
-        let changes = requests.clone();
-        let _ = std::fs::create_dir_all(&dir);
-        let watch = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-            // SQLite writes to the same folder. Only recordings invalidate the list.
-            if let Ok(event) = result
-                && (event.need_rescan()
-                    || event.paths.iter().any(|p| {
-                        p.extension()
-                            .is_some_and(|x| x.eq_ignore_ascii_case("mkxr"))
-                    }))
-            {
-                let _ = changes.send(false);
-            }
-        })
-        .and_then(|mut watcher| {
-            watcher.watch(&dir, RecursiveMode::NonRecursive)?;
-            Ok(watcher)
-        })
-        .ok();
-        let watching = watch.is_some();
-        mkx_log::log!("archive watching={watching}");
+        let requests = Arc::new(requests);
+        let owner = Arc::downgrade(&requests);
         std::thread::spawn(move || {
+            let watcher = watch(&dir, owner.clone());
+            let watching = watcher.is_some();
+            mkx_log::log!("archive watching={watching}");
             let mut previously_reported = None;
             let mut first = true;
             loop {
@@ -127,6 +135,9 @@ impl Library {
                     for force in receiver.try_iter() {
                         rebuild |= force;
                     }
+                }
+                if owner.strong_count() == 0 {
+                    break;
                 }
                 first = false;
                 let (entries, message) = match mkx_archive::sync_in(
@@ -198,6 +209,9 @@ impl Library {
                         )),
                     ),
                 };
+                if owner.strong_count() == 0 {
+                    break;
+                }
                 // Warn once per error state. A manual recheck always reports its result.
                 let current = mkx_archive::history_problem();
                 let message = match current {
@@ -224,11 +238,7 @@ impl Library {
                 }
             }
         });
-        Self {
-            requests,
-            results,
-            _watch: watch,
-        }
+        Self { requests, results }
     }
 
     pub(crate) fn refresh(&self) {
@@ -238,6 +248,20 @@ impl Library {
     pub(crate) fn rebuild(&self) {
         let _ = self.requests.send(true);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn watcher_does_not_keep_the_previous_library_alive() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("recordings");
+    let (sender, receiver) = mpsc::channel();
+    let owner = Arc::new(sender);
+    let watcher = watch(&dir, Arc::downgrade(&owner)).unwrap();
+    assert!(dir.is_dir());
+    drop(owner);
+    assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    drop(watcher);
 }
 
 fn steam_root() -> Result<PathBuf, String> {
@@ -283,6 +307,44 @@ pub(crate) fn import_recent(dir: &std::path::Path) -> Result<String, String> {
         )
         .to_owned());
     }
+    import_summary(report)
+}
+
+pub(crate) fn import_folder(
+    source: &std::path::Path,
+    dir: &std::path::Path,
+) -> Result<String, String> {
+    let report =
+        mkx_archive::recent::import_folder_in(source, &crate::settings::history_dir(), dir)
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::InvalidInput {
+                    tr!(
+                        "Это папка записей хаба. Выберите другую папку.",
+                        "This is the hub’s recording folder. Choose a different folder."
+                    )
+                    .to_owned()
+                } else {
+                    tr!(
+                        "Не удалось прочитать папку. Проверьте права доступа.",
+                        "Could not read the folder. Check its permissions."
+                    )
+                    .to_owned()
+                }
+            })?;
+    if report == Default::default() {
+        return Ok(tr!("В папке нет файлов .mkxr или записей RecentRecording0–9. Файлы во вложенных папках не проверялись.","No .mkxr or RecentRecording0–9 files found. Subfolders were skipped.").to_owned());
+    }
+    mkx_log::log!(
+        "folder import added={} existing={} updated={} errors={}",
+        report.added,
+        report.existing,
+        report.updated,
+        report.errors
+    );
+    import_summary(report)
+}
+
+fn import_summary(report: mkx_archive::recent::Report) -> Result<String, String> {
     let summary = tr!(
         format,
         "Добавлено: {}\nУже в библиотеке: {}\nОбновлены данные матчей: {}\nОшибок: {}",

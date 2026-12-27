@@ -82,6 +82,62 @@ fn fake(n: usize) -> History {
 }
 
 #[test]
+fn only_the_owner_gets_credit_for_a_live_pair_even_without_a_recording() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    for i in 1..=4 {
+        let mut e = event(i, i % 2 == 0);
+        let opponent = usize::from(i % 2 == 1);
+        e.meta.info.fighters[opponent] = "predator".into();
+        e.meta.info.variations[1] = "predator3".into();
+        if i == 3 {
+            e.owner = Some(user(2));
+        }
+        if i == 4 {
+            let mut r = LiveRounds::default();
+            r.observe(1, 1, [1, 0], false);
+            r.observe(2, 1, [2, 0], true);
+            e.mtch = r
+                .finish(Some(false), Some("GM_MULTI_VERSUS_OFF"))
+                .unwrap()
+                .bytes()
+                .to_vec();
+        }
+        assert!(crate::observe(dir, &e, || true).unwrap());
+        assert!(!crate::observe(dir, &e, || true).unwrap());
+    }
+    assert_eq!(load(dir).personal().alien_predator, 2);
+    let other = History::load(dir, user(2), &TimeZone::UTC).unwrap();
+    assert_eq!(other.personal().alien_predator, 1);
+}
+
+#[test]
+fn all_time_pair_count_ignores_side_variation_and_current_period() {
+    let mut h = fake(105);
+    for (m, (a, b)) in h.matches[100..].iter_mut().zip([
+        ("predator", "alien"),
+        ("alien", "predator"),
+        ("alien", "alien"),
+        ("predator", "predator"),
+        ("predator", "alien"),
+    ]) {
+        m.mine = Some(Pick {
+            fighter: a,
+            variation: Some(2),
+        });
+        m.theirs = Some(Pick {
+            fighter: b,
+            variation: None,
+        });
+    }
+    h.matches[104].mine = None;
+    let t = Trend::new(&h, Period::Last100);
+    assert_eq!(t.personal.alien_predator, 2);
+    assert_eq!(h.personal().alien_predator, 2);
+    assert_eq!(fake(0).personal().alien_predator, 0);
+}
+
+#[test]
 fn summary_includes_the_whole_set_but_only_matching_owned_games() {
     let mut h = fake(101);
     h.matches[98].result = Loss;

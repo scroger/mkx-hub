@@ -85,6 +85,7 @@ fn bounds(c: [f32; 3], limit: usize) -> Range<usize> {
 }
 
 pub(super) struct Surface {
+    pub face: usize,
     pub point: V,
     pub uv: V,
     pub normal: V,
@@ -93,7 +94,8 @@ pub(super) struct Surface {
 
 pub(super) struct Frame {
     width: usize,
-    ids: Vec<u16>,
+    ids: Vec<u32>,
+    depths: Vec<f32>,
     projections: Vec<Option<(Projection, V)>>,
 }
 fn weights(v: V, depth: V) -> V {
@@ -110,7 +112,7 @@ impl Frame {
         w: usize,
         h: usize,
     ) -> Self {
-        let mut ids = vec![u16::MAX; w * h];
+        let mut ids = vec![u32::MAX; w * h];
         let mut screen = vec![0.; w * h];
         let mut projections = Vec::with_capacity(faces.len());
         for (id, f) in faces.iter().enumerate() {
@@ -142,7 +144,7 @@ impl Frame {
                         }
                     }
                     screen[at] = v.2;
-                    ids[at] = id as u16;
+                    ids[at] = id as u32;
                 }
             }
             projections.push(Some((p, depth)));
@@ -150,11 +152,12 @@ impl Frame {
         Self {
             width: w,
             ids,
+            depths: screen,
             projections,
         }
     }
     pub(super) fn at(&self, faces: &[Triangle], x: usize, y: usize) -> Option<Surface> {
-        let id = usize::from(self.ids[y * self.width + x]);
+        let id = self.ids[y * self.width + x] as usize;
         let (projection, depth) = self.projections.get(id)?.as_ref()?;
         let v = projection.at(x as f32 + 0.5, y as f32 + 0.5);
         let w = weights(v, *depth);
@@ -162,11 +165,42 @@ impl Frame {
         let interpolate =
             |get: fn(&super::mesh::Vertex) -> V| mix(f.vertices.each_ref().map(get), w);
         Some(Surface {
+            face: id,
             point: interpolate(|p| p.point),
             normal: interpolate(|p| p.normal).normalized(),
             uv: interpolate(|p| p.uv),
             material: f.material,
         })
+    }
+
+    // Sample a shallow neighbourhood of the already rasterized frame. Limit
+    // darkening to nearby surfaces to avoid halos around distant silhouettes.
+    pub(super) fn ambient(&self, x: usize, y: usize, scale: f32, depth: f32, radius: f32) -> f32 {
+        let step = (radius * scale / depth).max(1.);
+        let mut sum = 0.;
+        for (u, v) in [
+            (0.23, 0.),
+            (-0.23, 0.),
+            (0., 0.23),
+            (0., -0.23),
+            (0.44, 0.44),
+            (0.44, -0.44),
+            (-0.44, 0.44),
+            (-0.44, -0.44),
+        ] {
+            let i = x
+                .saturating_add_signed((u * step).round() as isize)
+                .min(self.width - 1);
+            let j = y
+                .saturating_add_signed((v * step).round() as isize)
+                .min(self.depths.len() / self.width - 1);
+            let nearby = self.depths[j * self.width + i];
+            if nearby > 0. {
+                let gap = (depth - nearby.recip()) / radius;
+                sum += super::unit(gap * 8.) * super::unit(1. - gap);
+            }
+        }
+        1. - sum * 0.095
     }
 }
 
@@ -191,19 +225,28 @@ impl Light {
         brightness: f32,
         gloss: i32,
     ) -> Self {
+        let center = if mask {
+            V(10., 0., 201.)
+        } else {
+            V(74., 1434., 245.)
+        };
+        let mut light = Self::shadow(faces, center, if mask { 43. } else { 510. }, dir);
+        light.color = color;
+        light.brightness = brightness;
+        light.gloss = gloss;
+        light
+    }
+
+    pub(super) fn shadow(faces: &[Triangle], center: V, span: f32, dir: V) -> Self {
         let dir = dir.normalized();
         let right = dir.cross(V(0., 0., 1.)).normalized();
-        let scale = SIDE as f32 / if mask { 43. } else { 510. };
+        let scale = SIDE as f32 / span;
         let mut light = Self {
             dir,
-            color,
-            brightness,
-            gloss,
-            center: if mask {
-                V(10., 0., 201.)
-            } else {
-                V(74., 1434., 245.)
-            },
+            color: V::default(),
+            brightness: 0.,
+            gloss: 0,
+            center,
             sx: right * scale,
             sy: dir.cross(right) * scale,
             scale,

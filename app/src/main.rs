@@ -254,7 +254,8 @@ mod app {
     fn online_mode(mode: Option<&str>) -> Option<&'static str> {
         match mode {
             Some("GM_PRIVATE_MATCH_ON_1V1") => Some(tr!("Приватный матч", "Private match")),
-            Some("GM_PLAYER_MATCH_ON_KOTH") => Some(tr!("Царь горы", "King of the Hill")),
+            m if mkx_record::match_data::is_survivor(m) => Some(tr!("Последний герой", "Survivor")),
+            m if mkx_record::match_data::is_hill(m) => Some(tr!("Царь горы", "King of the Hill")),
             Some("GM_PLAYER_MATCH_ON_1V1") => Some(tr!("Онлайн", "Online")),
             _ => None,
         }
@@ -354,6 +355,17 @@ mod app {
     }
 
     fn describe(m: &MatchItem, outcome: i32) -> String {
+        if m.hill {
+            return tr!(
+                format,
+                "{} · {} · Победы: {} · Поражения: {}",
+                "{} · {} · Wins: {} · Losses: {}",
+                m.mode,
+                m.missing,
+                m.p1.score,
+                m.p2.score
+            );
+        }
         let score = if m.quitality {
             mkx_ipc::overlay::QUITALITY.into()
         } else if m.p1.score.is_empty() {
@@ -454,12 +466,18 @@ mod app {
         let weak = ui.as_weak();
         ui.on_refresh_card(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.set_card(match_item(
-                    &info,
-                    &players,
-                    data.as_ref(),
-                    profile::viewer(&ui).as_str(),
-                ));
+                ui.set_card(
+                    series::orient(
+                        match_item(
+                            &info,
+                            &players,
+                            data.as_ref(),
+                            profile::viewer(&ui).as_str(),
+                        ),
+                        ui.get_mine_left(),
+                    )
+                    .0,
+                );
             }
         });
         ui.invoke_refresh_card();
@@ -510,6 +528,7 @@ mod app {
             portrait: art::slot(h.script),
             variation: if h.all { 0 } else { art::slot(&h.key) },
             label: h.label,
+            latest: String::new(),
             subtitle: h.alternate,
             key: h.key,
             info: stats.label(),
@@ -533,11 +552,16 @@ mod app {
         stats: mkx_archive::search::HintStats,
     ) -> mkx_ipc::overlay::Hint {
         let mut label = String::new();
+        let mut latest = String::new();
         for name in names.filter(|s| !s.trim().is_empty()) {
             if !label.is_empty() {
                 label.push_str(" · ");
             }
-            label.push_str(&mkx_ui::display_nickname(name));
+            let display = mkx_ui::display_nickname(name);
+            if latest.is_empty() {
+                latest.extend(display.trim().chars().take(64));
+            }
+            label.push_str(&display);
             if label.len() > mkx_ipc::overlay::HINT_LABEL_LIMIT {
                 label.truncate(
                     label.floor_char_boundary(mkx_ipc::overlay::HINT_LABEL_LIMIT - '…'.len_utf8()),
@@ -546,11 +570,13 @@ mod app {
                 break;
             }
         }
-        if label.is_empty() {
-            label = tr!("Без ника", "No nickname").into();
+        if latest.is_empty() {
+            latest = tr!("Без ника", "No nickname").into();
+            label.clone_from(&latest);
         }
         mkx_ipc::overlay::Hint {
             label,
+            latest,
             key: id.into(),
             subtitle: id.into(),
             info: stats.label(),
@@ -560,6 +586,7 @@ mod app {
     fn suggestion(h: mkx_ipc::overlay::Hint) -> Suggestion {
         Suggestion {
             names: h.label.into(),
+            latest: h.latest.into(),
             key: h.key.into(),
             info: h.info.into(),
             subtitle: h.subtitle.into(),
@@ -627,6 +654,13 @@ mod app {
         // it, project the last valid dates onto the *new* snapshot. Profile
         // drilldowns and the ordinary archive have independent filters.
         let viewer = history_viewer(ui, st);
+        if st.recent.is_none() && st.sets.needs_viewer(&viewer) {
+            st.sets = Rc::new(mkx_archive::sets::Sets::for_viewer(
+                &st.entries.borrow(),
+                &viewer,
+            ));
+            st.results = Default::default();
+        }
         let dates = if st.recent.is_some() {
             &mut st.drill_dates
         } else {
@@ -639,7 +673,7 @@ mod app {
             *dates = [from, until];
         }
         let filters = Filters {
-            player: &ui.get_player_filter(),
+            player: &ui.get_player_query(),
             fighter: &ui.get_fighter_filter(),
             fighter_key: &ui.get_fighter_key(),
             from: &dates[0],
@@ -647,10 +681,23 @@ mod app {
             viewer: &viewer,
             favorites: ui.get_favorites_only(),
             recorded: ui.get_recorded_only(),
+            kind: ui.get_match_kind(),
             outcome: ui.get_outcome(),
             perspective: ui.get_perspective(),
         };
         let result = match &st.search {
+            Some(search)
+                if st.profile_sets.is_some()
+                    || matches!(
+                        &st.recent,
+                        Some((
+                            profile::Projection::Selected(_, mkx_ipc::profile::SETS, _, _),
+                            _
+                        ))
+                    ) =>
+            {
+                search.select_opponent(&filters)
+            }
             Some(search) => search.select(&filters),
             None if st.entries.borrow().is_empty() => Ok(Vec::new()),
             None => Err(tr!(
@@ -729,7 +776,7 @@ mod app {
             st.results
                 .rows
                 .iter()
-                .filter(|&&i| st.sets.get(i).is_some())
+                .filter(|&&i| st.sets.get(i).is_some_and(|g| g.hill.is_none()))
                 .count()
         };
         let mut label = tr!(
@@ -838,6 +885,25 @@ mod app {
         Some(std::sync::Arc::new(editor))
     }
 
+    fn show_recording(ui: &MainWindow, path: PathBuf) {
+        win::shell(
+            ui,
+            move || win::reveal_file(&path),
+            |ui, opened| {
+                if !opened {
+                    ui.invoke_notify(
+                        NoticeKind::Warning,
+                        tr!(
+                            "Не удалось показать файл в Проводнике.",
+                            "Could not show the file in Explorer."
+                        )
+                        .into(),
+                    );
+                }
+            },
+        );
+    }
+
     fn edit_copy(ui: &MainWindow, paths: Vec<PathBuf>, sharing: bool) {
         let Some(first) = load_copy(ui, &paths, 0) else {
             return;
@@ -865,10 +931,11 @@ mod app {
             let (index, editor) = &*active;
             if sharing {
                 if choice == 1 {
-                    if editor.verify().is_err() || !win::reveal_file(&paths[*index]) {
+                    if editor.verify().is_err() {
                         ui.set_edit_error(tr!("Файл изменился или недоступен. Откройте запись заново.", "Recording changed or unavailable. Reopen the recording.").into());
                     } else {
                         ui.set_edit_file(SharedString::default());
+                        show_recording(&ui, paths[*index].clone());
                     }
                 }
                 return;
@@ -927,16 +994,26 @@ mod app {
         )
     }
 
-    fn rescan(ui: &MainWindow, st: &mut State) {
-        let dir = st.settings.archive_dir();
+    fn reset_library(ui: &MainWindow, st: &mut State) {
         st.entries = Default::default();
         st.results = Default::default();
         st.sets = Default::default();
         st.profile_sets = None;
         st.overlay_sets.take();
         ui.set_set_open(false);
+        ui.set_set_layer(0);
+        ui.set_set_items(Default::default());
+        ui.set_set_len(0);
+        ui.set_set_at(0);
+        ui.set_set_start(0);
+        ui.set_selected(-1);
         st.series = Default::default();
         st.search = None;
+    }
+
+    fn rescan(ui: &MainWindow, st: &mut State) {
+        let dir = st.settings.archive_dir();
+        reset_library(ui, st);
         st.library = Some(crate::library::Library::start(dir.clone(), ui.as_weak()));
         ui.set_archive_dir(dir.display().to_string().into());
         refresh_rows(ui, st);
@@ -1169,6 +1246,30 @@ mod app {
         });
     }
 
+    fn import_recordings(ui: &MainWindow, dir: PathBuf, source: Option<PathBuf>) {
+        if ui.get_importing() || ui.get_switching() || !ui.get_can_open() {
+            return;
+        }
+        ui.set_folder_import(source.is_some());
+        ui.set_importing(true);
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let result = match source {
+                Some(folder) => crate::library::import_folder(&folder, &dir),
+                None => crate::library::import_recent(&dir),
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                ui.set_importing(false);
+                ui.set_folder_import(false);
+                match result {
+                    Ok(text) => ui.invoke_notify(NoticeKind::Success, text.into()),
+                    Err(text) => ui.invoke_notify(NoticeKind::Warning, text.into()),
+                }
+                ui.invoke_refresh_archive();
+            });
+        });
+    }
+
     fn preview_file(ui: &MainWindow, path: PathBuf) {
         if !ui.get_can_open() {
             return;
@@ -1356,6 +1457,7 @@ mod app {
     mod about;
     mod artwork;
     mod composition;
+    mod game_start;
     mod notices;
     mod opening;
     mod overlay;
@@ -1650,6 +1752,7 @@ mod app {
             message.into(),
         );
         set_game(ui, s, Some(game));
+        game_start::check(ui, s);
         prepare(ui, s);
     }
 
@@ -1930,7 +2033,17 @@ mod app {
                 .renderer_name("software".into())
                 .select()?;
         }
+        if let Ok(settings) = &loaded {
+            settings.language.apply();
+        }
+        let ordinary_start = !background
+            && initial.is_none()
+            && !resume_play
+            && boot == crate::upgrade::Boot::Normal;
         let ui = MainWindow::new()?;
+        if ordinary_start {
+            reveal::start(&ui, None);
+        }
         ui.set_gpu_at_start(gpu);
         ui.set_gpu_enabled(gpu);
         ui.set_gpu_available(loaded.is_ok());
@@ -2011,7 +2124,6 @@ mod app {
         let mut offer_association = false;
         let (settings, desktop, load_error) = match loaded {
             Ok(mut settings) => {
-                settings.language.apply();
                 let first_run = settings.is_new();
                 if boot == crate::upgrade::Boot::Updated
                     && matches!(&settings.updates.outcome,mkx_update::Outcome::Available(v) if v==env!("CARGO_PKG_VERSION"))
@@ -2047,18 +2159,12 @@ mod app {
             }
         };
         let readable = load_error.is_none();
-        let discovery = if readable
-            && !background
-            && initial.is_none()
-            && !resume_play
-            && boot == crate::upgrade::Boot::Normal
-        {
+        let discovery = if readable && ordinary_start {
             opening::begin(&settings)
         } else {
             None
         };
-        let ordinary_start = discovery.is_some();
-        ui.set_preparing(ordinary_start);
+        ui.set_preparing(discovery.is_some());
         log!(
             "settings readable={readable} session_owner={} gpu_requested={gpu}",
             desktop.is_some()
@@ -2081,6 +2187,7 @@ mod app {
         ui.set_home_light_choice(settings.home_light());
         ui.set_animations(!settings.reduce_motion);
         ui.set_show_sets(!settings.flat_history);
+        ui.set_mine_left(settings.mine_left);
         ui.set_record_all(matches!(settings.recording, Recording::All));
         ui.set_record_online(matches!(settings.recording, Recording::Online));
         let st = Rc::new(RefCell::new(State {
@@ -2091,6 +2198,7 @@ mod app {
         overlay::install(&st);
         profile::install(&ui, &st);
         series::install(&ui, &st, readable);
+        game_start::install(&ui, &st);
         ui.global::<super::ui::Locale>()
             .on_contains_key(|files, key| contains_key(&files, &key));
         ui.global::<super::ui::Locale>()
@@ -2133,9 +2241,11 @@ mod app {
                 ui.set_functions_en(crate::feedback::functions(&report.issues, true).into());
                 ui.set_report_version(report.plugin_version.unwrap_or_default().into());
                 ui.set_report_name(report.name.into());
+                ui.set_report_time(crate::feedback::report_time(&report.text).into());
                 ui.set_report_text(report.text.into());
             } else {
                 ui.set_recording_problem(SharedString::default());
+                ui.set_report_time(SharedString::default());
                 ui.set_report_text(SharedString::default());
                 ui.set_report_pending(false);
             }
@@ -2144,6 +2254,7 @@ mod app {
         let s = st.clone();
         ui.on_dismiss_report(move || {
             let Some(ui) = weak.upgrade() else { return };
+            crate::feedback::cancel(&ui);
             if ui.get_report_pending() {
                 let mut state = s.borrow_mut();
                 state.settings.dismissed_report = Some(ui.get_report_name().to_string());
@@ -2305,16 +2416,7 @@ mod app {
             if sharing && entry.duplicates.is_empty() {
                 drop(entries);
                 drop(s);
-                if !win::reveal_file(&path) {
-                    ui.invoke_notify(
-                        NoticeKind::Warning,
-                        tr!(
-                            "Не удалось показать файл в Проводнике.",
-                            "Could not show the file in Explorer."
-                        )
-                        .into(),
-                    );
-                }
+                show_recording(&ui, path);
                 return;
             }
             let mut paths = vec![path];
@@ -2362,20 +2464,25 @@ mod app {
             if ui.get_importing() || ui.get_probing() || ui.get_switching() {
                 return;
             }
-            let dir = s.borrow().settings.archive_dir();
-            ui.set_importing(true);
-            let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let result = crate::library::import_recent(&dir);
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    ui.set_importing(false);
-                    match result {
-                        Ok(text) => ui.invoke_notify(NoticeKind::Success, text.into()),
-                        Err(text) => ui.invoke_notify(NoticeKind::Warning, text.into()),
-                    }
-                    ui.invoke_refresh_archive();
-                });
-            });
+            import_recordings(&ui, s.borrow().settings.archive_dir(), None);
+        });
+        let s = st.clone();
+        let weak = ui.as_weak();
+        ui.on_import_folder(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_can_open() || ui.get_switching() {
+                return;
+            }
+            let Some(source) = rfd::FileDialog::new()
+                .set_title(tr!(
+                    "Импорт записей из папки (.mkxr и RecentRecording0–9)",
+                    "Import recordings from this folder (.mkxr and RecentRecording0–9)"
+                ))
+                .pick_folder()
+            else {
+                return;
+            };
+            import_recordings(&ui, s.borrow().settings.archive_dir(), Some(source));
         });
         let s = st.clone();
         ui.on_rebuild_archive(move || {
@@ -3194,8 +3301,26 @@ mod app {
 
         let weak = ui.as_weak();
         let s = st.clone();
-        ui.on_open_old_folder(|path| {
-            win::open_folder(Path::new(path.as_str()));
+        let owner = ui.as_weak();
+        ui.on_open_old_folder(move |path| {
+            let Some(ui) = owner.upgrade() else { return };
+            let dir = PathBuf::from(path.as_str());
+            win::shell(
+                &ui,
+                move || win::open_folder(&dir),
+                |ui, opened| {
+                    if !opened {
+                        ui.invoke_notify(
+                            NoticeKind::Warning,
+                            tr!(
+                                "Не удалось открыть папку записей.",
+                                "Could not open the recordings folder."
+                            )
+                            .into(),
+                        );
+                    }
+                },
+            );
         });
         ui.on_folder_finished(move |ok, status, partial| {
             log!("archive folder change ok={ok}");
@@ -3222,28 +3347,34 @@ mod app {
         ui.on_open_logs(move || {
             let Some(ui) = weak.upgrade() else { return };
             let root = settings::data_dir();
-            let opened = mkx_log::directory(&root).is_ok_and(|dir| win::open_folder(&dir));
-            if !opened {
-                ui.invoke_notify(
-                    NoticeKind::Warning,
-                    tr!(
-                        "Не удалось открыть папку логов. Проверьте доступ к папке журналов хаба.",
-                        "Could not open the logs folder. Check access to the logs in the hub data folder."
-                    )
-                    .into(),
-                );
-            } else if mkx_log::start(&root, mkx_log::Component::Launcher).is_err() {
-                ui.invoke_notify(
-                    NoticeKind::Warning,
-                    tr!(
-                        "Папка открыта, но запись лога недоступна.",
-                        "Folder opened, but logging is unavailable."
-                    )
-                    .into(),
-                );
-            } else {
-                log!("logs folder opened");
-            }
+            let folder = root.clone();
+            win::shell(
+                &ui,
+                move || mkx_log::directory(&folder).is_ok_and(|dir| win::open_folder(&dir)),
+                move |ui, opened| {
+                    if !opened {
+                        ui.invoke_notify(
+                            NoticeKind::Warning,
+                            tr!(
+                                "Не удалось открыть папку логов. Проверьте доступ к папке журналов хаба.",
+                                "Could not open the logs folder. Check access to the logs in the hub data folder."
+                            )
+                            .into(),
+                        );
+                    } else if mkx_log::start(&root, mkx_log::Component::Launcher).is_err() {
+                        ui.invoke_notify(
+                            NoticeKind::Warning,
+                            tr!(
+                                "Папка открыта, но запись лога недоступна.",
+                                "Folder opened, but logging is unavailable."
+                            )
+                            .into(),
+                        );
+                    } else {
+                        log!("logs folder opened");
+                    }
+                },
+            );
         });
 
         let weak = ui.as_weak();
@@ -3309,7 +3440,9 @@ mod app {
             );
             if viewer != ui.get_viewer().as_str() {
                 ui.set_viewer(viewer.into());
-                if matches!(ui.get_outcome(), 1 | 2) && ui.get_perspective() == 0 {
+                if s.borrow().sets.needs_viewer(&profile::viewer(&ui))
+                    || (matches!(ui.get_outcome(), 1 | 2) && ui.get_perspective() == 0)
+                {
                     let row = refilter(&ui, &mut s.borrow_mut());
                     ui.set_selected(row);
                 } else {
@@ -3513,9 +3646,9 @@ mod app {
                 }
                 slint::CloseRequestResponse::HideWindow
             });
-            if ordinary_start {
-                reveal::start(&ui, None);
-            } else if !background || ui.get_mod_dialog() || !ui.get_settings_warning().is_empty() {
+            if !ordinary_start
+                && (!background || ui.get_mod_dialog() || !ui.get_settings_warning().is_empty())
+            {
                 ui.show()?;
             }
             slint::run_event_loop_until_quit()
@@ -3529,7 +3662,15 @@ mod app {
                 )
                 .into(),
             );
-            ui.run()
+            if ordinary_start {
+                ui.window().on_close_requested(|| {
+                    let _ = slint::quit_event_loop();
+                    slint::CloseRequestResponse::HideWindow
+                });
+                slint::run_event_loop_until_quit()
+            } else {
+                ui.run()
+            }
         };
         if ui.get_watching() {
             ui.invoke_cancel_watch();

@@ -17,9 +17,11 @@ use mkx_record::{
     names,
 };
 use std::sync::{Arc, atomic::AtomicU64, mpsc};
+pub(super) use trend::set_metrics;
 
 #[derive(Default)]
 struct Desk {
+    saved_duel: DuelQuery,
     players: Option<Arc<mkx_archive::search::PlayerList>>,
     sources: roster::Sources,
     personal: Option<Arc<mkx_archive::statistics::PersonalResults>>,
@@ -61,7 +63,7 @@ struct Display {
     neighbors: [Option<SteamId>; 2],
 }
 
-fn score(value: Option<Record>) -> Score {
+pub(super) fn score(value: Option<Record>) -> Score {
     let Some(record) = value else {
         return Score {
             played: "—".into(),
@@ -413,6 +415,12 @@ fn worker(rx: mpsc::Receiver<Job>, generation: Arc<AtomicU64>) {
                     return;
                 }
                 state.personal = data.personal;
+                ui.set_prefer_versus(
+                    state
+                        .personal
+                        .as_ref()
+                        .is_some_and(|p| mkx_archive::art::about::versus(p.alien_predator)),
+                );
                 state.trend = data.trend;
                 state.neighbors = data.neighbors;
                 state.choices = data.choices;
@@ -480,10 +488,14 @@ fn schedule(ui: &MainWindow, changed: bool, force: bool) {
         let generation = st.generation.fetch_add(1, Ordering::AcqRel) + 1;
         if switched || st.page.position == 0 {
             ui.set_duel_open(false);
+            st.saved_duel = Default::default();
+            ui.set_set_player(Default::default());
+            ui.set_set_player_key(Default::default());
             ui.set_date_editor(false);
             st.sources = Default::default();
             st.rivals = Arc::default();
             st.personal = None;
+            ui.set_prefer_versus(false);
             if !ui.get_from_trend() {
                 ui.set_archive_score(Default::default());
             }
@@ -703,21 +715,26 @@ pub(super) fn latest(ui: &MainWindow, st: &State) -> Vec<(u64, MatchItem)> {
         s.page
             .recent
             .iter()
-            .take(3)
+            .take(mkx_ipc::profile::PREVIEW)
             .map_while(|r| {
                 let entry = entries.iter().find(|e| e.match_id == Some(r.id))?;
-                Some((overlay::id(entry), row(entry, &viewer)))
+                Some((
+                    overlay::id(entry),
+                    series::orient(row(entry, &viewer), st.settings.mine_left).0,
+                ))
             })
             .collect()
     })
 }
 
-/// A preview is an unfiltered history projection. Limit rows after grouping,
+/// Limit preview rows after filtering and grouping,
 /// never games within a set. Entries follow the same newest-first order as SearchIndex.
 pub(super) fn preview(
     st: &State,
     grouped: bool,
     duel: Option<&DuelQuery>,
+    name: &str,
+    filtered: &mut Option<Record>,
 ) -> Vec<(u64, MatchItem)> {
     use mkx_ipc::profile::PREVIEW;
     let entries = st.entries.borrow();
@@ -727,7 +744,9 @@ pub(super) fn preview(
         };
         let viewer = t.owner.get().to_string();
         if !grouped {
-            let Some(q) = duel.filter(|q| q.field == 0 && q.grid.is_none_or(|g| g.detail)) else {
+            let Some(q) =
+                duel.filter(|q| q.picked() && q.field == 0 && q.grid.is_none_or(|g| g.detail))
+            else {
                 return vec![];
             };
             return entries
@@ -737,7 +756,12 @@ pub(super) fn preview(
                         .is_some_and(|id| t.includes_pair(id, q.outcome, q.against, q.picks))
                 })
                 .take(PREVIEW)
-                .map(|e| (overlay::id(e), row(e, &viewer)))
+                .map(|e| {
+                    (
+                        overlay::id(e),
+                        series::orient(row(e, &viewer), st.settings.mine_left).0,
+                    )
+                })
                 .collect();
         }
         let mut cached = st.overlay_sets.borrow_mut();
@@ -748,10 +772,29 @@ pub(super) fn preview(
         let sets = &cached
             .get_or_insert_with(|| (g, t.project_sets(&entries)))
             .1;
+        let selected = series::scope(st, &viewer, name, "");
         let ids = (0..entries.len())
-            .filter(|&i| sets.get(i).is_some())
+            .filter(|&i| {
+                sets.get(i).is_some() && selected.as_ref().is_none_or(|ids| ids.contains(&i))
+            })
             .collect();
         let r = sets.project(ids, false, true);
+        if selected.is_some() {
+            let mut record = Record::default();
+            for &i in &r.rows {
+                let Some(g) = sets.get(i) else { continue };
+                let first = &entries[g.games[0]];
+                match g.winner() {
+                    Some(side) if first.meta.players[side].steam_id.as_deref() == Some(&viewer) => {
+                        record.wins += 1
+                    }
+                    Some(_) => record.losses += 1,
+                    None if g.missing > 0 => record.unknown += 1,
+                    None => record.draws += 1,
+                }
+            }
+            *filtered = Some(record);
+        }
         r.rows
             .iter()
             .take(PREVIEW)
@@ -759,7 +802,11 @@ pub(super) fn preview(
                 let first = sets.get(i).unwrap().games[0];
                 (
                     overlay::id(&entries[first]),
-                    series::display(&entries, sets, &r, i, &viewer),
+                    series::orient(
+                        series::display(&entries, sets, &r, i, &viewer),
+                        st.settings.mine_left,
+                    )
+                    .0,
                 )
             })
             .collect()
@@ -836,11 +883,20 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) {
             Section::Game => latest(&ui, &pending.borrow()),
             Section::Profile => {
                 let q = DESK.with_borrow(|s| s.page.duel.as_deref().map(|p| p.query.clone()));
-                preview(
+                let mut filtered = None;
+                let rows = preview(
                     &pending.borrow(),
                     !ui.get_duel_open() && ui.get_sets_open(),
                     q.as_ref(),
-                )
+                    &ui.get_set_player_query(),
+                    &mut filtered,
+                );
+                ui.set_set_metrics(ModelRc::new(VecModel::from(
+                    filtered.map_or_else(Vec::new, |record| {
+                        trend::set_metrics(record).iter().map(metric_item).collect()
+                    }),
+                )));
+                rows
             }
             _ => return,
         };
@@ -866,7 +922,9 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) {
             if !ui.get_edit_file().is_empty() || !ui.get_preview_title().is_empty() {
                 ui.invoke_refresh_card();
             }
-            if matches!(ui.get_outcome(), 1 | 2) && ui.get_perspective() == 0 {
+            if st.sets.needs_viewer(&viewer(&ui))
+                || (matches!(ui.get_outcome(), 1 | 2) && ui.get_perspective() == 0)
+            {
                 ui.set_selected(refilter(&ui, &mut st));
                 return;
             }
@@ -917,7 +975,7 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) {
                     let index = (kind - 200) as usize;
                     s.page.duel.as_ref()?.select_pair(index / 7, index % 7)?
                 }
-                99 => DuelQuery::default(),
+                99 => s.saved_duel.clone(),
                 n if n >= LOCAL_RIVAL + 100 => DuelQuery {
                     against: Some(s.local_rival(n - 100)?),
                     ..Default::default()
@@ -931,6 +989,9 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) {
                 }
                 _ => s.page.duel.as_ref()?.changed(kind.try_into().ok()?)?,
             };
+            if q.grid.is_none() && q.field == 0 {
+                s.saved_duel = q.criteria();
+            }
             s.page.duel = Some(s.duel(q));
             apply_duel(&ui, s.page.duel.as_deref());
             s.sources.apply_picker(&ui, s.trend.as_ref());
@@ -1030,7 +1091,7 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) {
             if ui.get_from_trend() {
                 ui.invoke_restore_history();
             }
-            ui.set_history_summary(false);
+            ui.set_history_summary(true);
             ui.set_from_trend(false);
             ui.set_recent_caption(SharedString::default());
             refresh_rows(&ui, &mut st);
@@ -1086,6 +1147,10 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) {
             let previous = series::current(&ui, &st).map(|i| overlay::id(&st.entries.borrow()[i]));
             st.recent = Some((Projection::Selected(trend, key, against, picks), previous));
             ui.invoke_begin_segment();
+            if key == mkx_ipc::profile::SETS {
+                ui.set_player_filter(ui.get_set_player());
+                ui.set_player_key(ui.get_set_player_key());
+            }
             ui.set_from_trend(true);
             ui.set_history_summary(true);
             ui.set_recent_caption(hint.into());
@@ -1208,6 +1273,17 @@ impl Desk {
     }
 }
 
+fn metric_item(v: &mkx_ipc::profile::Metric) -> crate::ui::ProfileMetric {
+    crate::ui::ProfileMetric {
+        next_index: -1,
+        title: v.title.as_str().into(),
+        value: v.value.as_str().into(),
+        hint: v.hint.as_str().into(),
+        available: v.enabled,
+        level: f32::from(v.height) / 1000.,
+    }
+}
+
 fn apply(ui: &MainWindow, p: &Profile) {
     apply_roster(ui, p.roster.as_deref());
     apply_duel(ui, p.duel.as_deref());
@@ -1217,14 +1293,7 @@ fn apply(ui: &MainWindow, p: &Profile) {
         portrait: f.portrait,
         variation: f.variation,
     };
-    let m = |v: &mkx_ipc::profile::Metric| crate::ui::ProfileMetric {
-        next_index: -1,
-        title: v.title.as_str().into(),
-        value: v.value.as_str().into(),
-        hint: v.hint.as_str().into(),
-        available: v.enabled,
-        level: f32::from(v.height) / 1000.,
-    };
+    let m = metric_item;
     let list = |values: Vec<_>| ModelRc::new(VecModel::from(values));
     let t = &p.trend;
     // Bridge unavailable intervals visually, without inventing results or targets.
@@ -1354,15 +1423,19 @@ fn apply(ui: &MainWindow, p: &Profile) {
     })
 }
 
-fn convert(s: &Score) -> crate::ui::ProfileScore {
+pub(super) fn convert(s: &Score) -> crate::ui::ProfileScore {
     crate::ui::ProfileScore {
         played: s.played.as_str().into(),
         wins: s.wins.as_str().into(),
         losses: s.losses.as_str().into(),
         rate: s.rate.as_str().into(),
-        rate_base: s
-            .rate_base()
-            .map(|n| n.to_string().into())
+        rate_compact: s
+            .short_rate_caption(mkx_locale::english())
+            .map(Into::into)
+            .unwrap_or_default(),
+        rate_caption: s
+            .rate_caption(mkx_locale::english())
+            .map(Into::into)
             .unwrap_or_default(),
     }
 }
@@ -1462,6 +1535,7 @@ fn apply_duel(ui: &MainWindow, page: Option<&mkx_ipc::profile::DuelPage>) {
         })
         .unwrap_or_default();
     ui.set_duel(DuelData {
+        picked: p.query.picked(),
         steam_id: p.opponent_id.as_str().into(),
         grid,
         nested: p.query.nested(),
@@ -1541,6 +1615,7 @@ mod tests {
                     match_id: Some(id),
                     recording: mkx_archive::Recording::NotSaved,
                     origin: mkx_archive::MatchOrigin::Observed,
+                    hill_side: None,
                     meta,
                     match_data: Some(data.clone()),
                     aliases: vec![],
@@ -1656,6 +1731,17 @@ mod tests {
         let hint = filtered.rows[0].hint.as_ref().unwrap();
         let full = history_hints(&index, false, "OldAlias", 0, 10);
         assert_eq!(hint.label, full[0].label);
+        assert_eq!(hint.latest, "Vesper");
+        assert_eq!(hint.latest, full[0].latest);
+        assert_eq!(
+            player_suggestion(
+                "1",
+                ["New · Nick", "Previous"].into_iter(),
+                Default::default()
+            )
+            .latest,
+            "New · Nick"
+        );
         assert!(hint.label.contains("Vesper") && hint.label.contains("OldAlias"));
         assert_eq!(hint.subtitle, mkx_ui::viewer_id(2));
         assert_eq!(filtered.rows[0].score.played, "1");
@@ -2088,11 +2174,11 @@ mod tests {
         // Home actions address the actual personal match regardless of archive filters.
         ui.set_section(Section::Game);
         ui.invoke_refresh_profile_rows();
-        assert_eq!(ui.get_profile_rows().row_count(), 3);
-        assert!(!ui.invoke_prepare_profile_row(3, false));
-        assert!(ui.invoke_prepare_profile_row(2, false));
+        assert_eq!(ui.get_profile_rows().row_count(), 10);
+        assert!(!ui.invoke_prepare_profile_row(10, false));
+        assert!(ui.invoke_prepare_profile_row(9, false));
         assert_eq!(ui.get_section(), Section::Game);
-        assert_eq!(series::target(&state.borrow(), 0), Some(2));
+        assert_eq!(series::target(&state.borrow(), 0), Some(9));
         ui.invoke_recent_match(-1);
         assert_eq!(state.borrow().results.rows, before);
         for index in 0..10 {
@@ -2213,7 +2299,7 @@ mod tests {
         assert_eq!(overlay::page(&ui, &state.borrow(), &req).total, 10);
         ui.invoke_recent_match(-1);
         assert!(ui.get_favorites_only() && state.borrow().settings.flat_history);
-        assert!(!ui.get_history_summary());
+        assert!(ui.get_history_summary());
         assert_eq!(ui.get_archive_score().played, "1");
         assert!(!state.borrow().grouped());
         assert_eq!(state.borrow().results.rows, before);
@@ -2274,6 +2360,15 @@ mod tests {
         change(3);
         ui.invoke_duel_change(14, "Player1".into());
         change(20);
+        let picked = DESK.with_borrow(|s| s.page.duel.as_ref().unwrap().query.criteria());
+        assert!(picked.against.is_some() && picked.picks.iter().all(|n| *n != 0));
+        change(1);
+        ui.invoke_duel_change(14, "draft".into());
+        change(98);
+        change(97);
+        change(98);
+        change(99);
+        DESK.with_borrow(|s| assert_eq!(s.page.duel.as_ref().unwrap().query, picked));
         change(9);
         assert!(!ui.get_duel().available);
         change(8);
@@ -2282,6 +2377,19 @@ mod tests {
         assert_eq!(state.borrow().results.count, 10);
         ui.invoke_recent_match(-1);
         assert_eq!(state.borrow().results.rows, before);
+        // Back in the window also leaves the archive and shows the profile again.
+        ui.set_section(Section::Profile);
+        ui.invoke_refresh_profile_rows();
+        assert_eq!(ui.get_profile_rows().row_count(), 10);
+        change(2);
+        ui.invoke_duel_change(14, "draft".into());
+        change(10);
+        assert!(!ui.get_duel().picked);
+        assert_eq!(ui.get_duel().field, 0);
+        assert_eq!(ui.get_profile_rows().row_count(), 0);
+        change(98);
+        change(99);
+        DESK.with_borrow(|s| assert_eq!(s.page.duel.as_ref().unwrap().query, DuelQuery::default()));
         change(98);
         ui.set_duel_open(false);
         let key = i32::from(key);
@@ -2386,6 +2494,59 @@ mod tests {
         ui.set_favorites_only(false);
         ui.set_sets_open(true);
         ui.set_duel_open(false);
+        ui.set_set_player("Opponent 00".into());
+        ui.invoke_refresh_profile_rows();
+        assert_eq!(ui.get_profile_rows().row_count(), 1);
+        assert!(ui.invoke_prepare_profile_row(0, true));
+        assert_eq!(state.borrow().results.rows.len(), 1);
+        ui.invoke_recent_match(-1);
+        ui.set_set_player(mkx_ui::viewer_id(101).into());
+        ui.invoke_refresh_profile_rows();
+        assert_eq!(ui.get_profile_rows().row_count(), 1);
+        ui.set_set_player("not-found".into());
+        ui.invoke_refresh_profile_rows();
+        assert_eq!(ui.get_profile_rows().row_count(), 0);
+        ui.set_set_player(Default::default());
+        // A P2 viewer switches the same two previews without losing the source filters.
+        for entry in state.borrow().entries.borrow_mut().iter_mut() {
+            entry.meta.players.swap(0, 1);
+        }
+        ui.invoke_refresh_profile_rows();
+        assert!(ui.get_profile_rows().iter().all(|m| m.p2.mine));
+        ui.invoke_change_side(true);
+        assert!(ui.get_profile_rows().iter().all(|m| m.p1.mine));
+        ui.set_sets_open(false);
+        DESK.with_borrow_mut(|s| {
+            s.page.duel = Some(s.duel(DuelQuery::default()));
+        });
+        ui.set_duel_open(true);
+        ui.invoke_refresh_profile_rows();
+        assert_eq!(ui.get_profile_rows().row_count(), 0);
+        DESK.with_borrow_mut(|s| {
+            let p = s
+                .trend
+                .as_ref()
+                .unwrap()
+                .fighters
+                .iter()
+                .position(|f| f[0].played() > 0)
+                .unwrap();
+            s.page.duel = Some(s.duel(DuelQuery {
+                picks: [30 + p as u8 * 5, 0],
+                ..Default::default()
+            }));
+        });
+
+        ui.invoke_refresh_profile_rows();
+        assert_eq!(ui.get_profile_rows().row_count(), 10);
+        assert!(ui.get_profile_rows().iter().all(|m| m.p1.mine));
+        ui.invoke_change_side(false);
+        assert!(ui.get_profile_rows().iter().all(|m| m.p2.mine));
+        for entry in state.borrow().entries.borrow_mut().iter_mut() {
+            entry.meta.players.swap(0, 1);
+        }
+        ui.set_duel_open(false);
+        ui.set_sets_open(true);
         ui.invoke_refresh_profile_rows();
         assert_eq!(ui.get_profile_rows().row_count(), 10);
         assert!(!ui.invoke_prepare_profile_row(10, true));

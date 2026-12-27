@@ -455,6 +455,7 @@ mod tests {
             Command::Favorite { id: 1, value: true },
             Command::Restore(42),
             Command::Group(true),
+            Command::MineLeft(true),
             Command::Smooth(true),
             Command::Recording(2),
             Command::Shortcut(2),

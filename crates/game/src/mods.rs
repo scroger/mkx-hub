@@ -64,7 +64,7 @@ pub fn frame_lab(retail: &Path) -> bool {
     lab_files(retail, None)
 }
 
-fn matches_release(path: &Path, len: usize, hash: &str) -> io::Result<bool> {
+pub fn matches_release(path: &Path, len: usize, hash: &str) -> io::Result<bool> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     use std::os::windows::fs::OpenOptionsExt;

@@ -10,13 +10,15 @@ fn finish(ui: &MainWindow) {
         Duration::from_millis(15),
         move || {
             let ui = weak.upgrade().unwrap();
-            if !(ui.get_opening() || ui.get_saving()) || start.elapsed() > Duration::from_secs(8) {
+            if !(ui.get_opening() || ui.get_saving() || ui.get_importing())
+                || start.elapsed() > Duration::from_secs(8)
+            {
                 slint::quit_event_loop().unwrap();
             }
         },
     );
     slint::run_event_loop_until_quit().unwrap();
-    assert!(!ui.get_opening() && !ui.get_saving());
+    assert!(!ui.get_opening() && !ui.get_saving() && !ui.get_importing());
 }
 
 #[test]
@@ -164,4 +166,18 @@ fn preview_dropped_recordings() {
     assert!(ui.get_preview_title().contains("Запись MKXR"));
     ui.invoke_preview_action(0);
     assert!(ui.get_can_open());
+
+    let incoming = temp.path().join("batch");
+    fs::create_dir(&incoming).unwrap();
+    fs::write(incoming.join("good.mkxr"), &original).unwrap();
+    fs::write(incoming.join("broken.mkxr"), b"broken").unwrap();
+    let destination = temp.path().join("imported");
+    import_recordings(&ui, destination.clone(), Some(incoming.clone()));
+    assert!(ui.get_importing() && ui.get_folder_import() && !ui.get_can_open());
+    finish(&ui);
+    assert!(ui.get_can_open() && !ui.get_folder_import());
+    assert_eq!(mkx_archive::scan(&destination).len(), 1);
+    assert_eq!(fs::read(incoming.join("good.mkxr")).unwrap(), original);
+    assert!(ui.get_toast_text().contains("Добавлено: 1"));
+    assert!(ui.get_toast_text().contains("Ошибок: 1"));
 }

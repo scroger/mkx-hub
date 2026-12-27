@@ -141,6 +141,118 @@ pub(crate) fn install(ui: &MainWindow) {
     install_folder(ui);
 }
 
+/// Windows reports store local wall time. Older portable reports use Unix milliseconds.
+pub(crate) fn report_time(text: &str) -> String {
+    let Some(time) = text
+        .lines()
+        .nth(1)
+        .and_then(|line| line.strip_prefix("time="))
+    else {
+        return String::new();
+    };
+    if time.len() == 13
+        && time.bytes().all(|c| c.is_ascii_digit())
+        && let Ok(ms) = time.parse::<i64>()
+    {
+        return mkx_archive::search::timestamp_label(ms / 1000);
+    }
+    // Only the timestamp from a validated report is displayed, never the
+    // file creation date, which can change when a backup is restored.
+    if time.len() != 23 || !time.is_ascii() {
+        return String::new();
+    }
+    format!(
+        "{}.{}.{}  {}",
+        &time[8..10],
+        &time[5..7],
+        &time[..4],
+        &time[11..19]
+    )
+}
+
+pub(crate) fn cancel(ui: &MainWindow) {
+    // A previous attempt must not dismiss a report opened in the meantime.
+    ui.set_report_job(ui.get_report_job().wrapping_add(1));
+    ui.set_report_busy(false);
+}
+
+fn browser_error() -> String {
+    tr!(
+        "Не удалось открыть GitHub. Скопируйте ссылку и вставьте её в браузер.",
+        "Could not open GitHub. Copy the link and paste it into your browser."
+    )
+    .to_string()
+}
+
+fn open_attachment(
+    ui: &MainWindow,
+    path: PathBuf,
+    link: String,
+    show_only: bool,
+    reveal: fn(&Path) -> bool,
+    browse: fn(&str) -> bool,
+) {
+    use std::{cell::Cell, rc::Rc};
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let show = show_only || ui.get_report_zip().as_str() != name;
+    ui.set_report_zip(name.clone().into());
+    ui.set_report_link(link.as_str().into());
+    let ticket = ui.get_report_job();
+    // An unavailable Explorer must not prevent the browser from opening.
+    // These callbacks run on the UI thread, in either order.
+    let results = Rc::new(Cell::new([
+        (!show).then_some(true),
+        show_only.then_some(true),
+    ]));
+    let finish = move |ui: &MainWindow, index: usize, ok: bool| {
+        if ui.get_report_job() != ticket || !ui.get_reviewing() {
+            return;
+        }
+        let mut both = results.get();
+        both[index] = Some(ok);
+        results.set(both);
+        let [Some(folder), Some(browser)] = both else {
+            return;
+        };
+        ui.set_report_busy(false);
+        if !folder {
+            let mut message = tr!(
+                format,
+                "Проводник не открылся. ZIP сохранён в папке logs в данных хаба.\n{name}",
+                "File Explorer did not open. The ZIP is in the logs folder in the hub data directory.\n{name}"
+            );
+            if !browser {
+                message.push('\n');
+                message.push_str(&browser_error());
+            }
+            ui.set_report_error(message.into());
+        } else if !browser {
+            ui.set_report_error(browser_error().into());
+        } else if !show_only {
+            ui.invoke_dismiss_report();
+            ui.invoke_notify(
+                NoticeKind::Info,
+                tr!(
+                    "ZIP готов. При желании прикрепите его к форме GitHub.",
+                    "ZIP ready. You can attach it to the GitHub form."
+                )
+                .into(),
+            );
+        }
+    };
+    if show {
+        let done = finish.clone();
+        win::shell(ui, move || reveal(&path), move |ui, ok| done(ui, 0, ok));
+    }
+    if !show_only {
+        win::shell(ui, move || browse(&link), move |ui, ok| finish(ui, 1, ok));
+    }
+}
+
 pub(crate) fn install_form(
     ui: &MainWindow,
     root: PathBuf,
@@ -152,51 +264,66 @@ pub(crate) fn install_form(
     ui.on_feedback(move |action| {
         let Some(ui) = weak.upgrade() else { return };
         let report = matches!(action, FeedbackAction::Report | FeedbackAction::ShowZip);
-        let version = if report { ui.get_report_version() } else { ui.get_live_version() };
-        let link = url(action == FeedbackAction::Idea, &version, &win::windows_build());
-        if report {
-            let previous = ui.get_report_zip();
-            let Ok(path) = package(&root, &ui.get_report_text(), &previous) else {
-                ui.set_report_zip(Default::default());
-                ui.set_report_link(Default::default());
-                ui.set_report_error(tr!(
-                    "Не удалось создать ZIP. Проверьте свободное место и доступ к папке logs.",
-                    "Could not create the ZIP. Check disk space and access to the logs folder."
-                ).into());
-                return;
-            };
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            ui.set_report_zip(name.as_ref().into());
-            ui.set_report_link(link.as_str().into());
-            if (action == FeedbackAction::ShowZip || previous.as_str() != name) && !reveal(&path) {
-                ui.set_report_error(tr!(format,
-                    "Проводник не открылся. ZIP сохранён в папке logs в данных хаба.\n{name}",
-                    "File Explorer did not open. The ZIP is in the logs folder in the hub data directory.\n{name}"
-                ).into());
-                return;
-            }
-            if action == FeedbackAction::ShowZip {
-                ui.set_report_error(Default::default());
-                return;
-            }
-        }
-        if !browse(&link) {
-            let error = tr!(
-                "Не удалось открыть GitHub. Скопируйте ссылку и вставьте её в браузер.",
-                "Could not open GitHub. Copy the link and paste it into your browser."
+        let version = if report {
+            ui.get_report_version()
+        } else {
+            ui.get_live_version()
+        };
+        let link = url(
+            action == FeedbackAction::Idea,
+            &version,
+            &win::windows_build(),
+        );
+        if !report {
+            let fallback = link.clone();
+            win::shell(
+                &ui,
+                move || browse(&link),
+                move |ui, opened| {
+                    if !opened {
+                        ui.invoke_warning(
+                            browser_error().into(),
+                            crate::ui::NoticeAction::CopyLink,
+                            fallback.into(),
+                        );
+                    }
+                },
             );
-            if report {
-                ui.set_report_error(error.into());
-            } else {
-                ui.invoke_warning(error.into(), crate::ui::NoticeAction::CopyLink, link.into());
-            }
-        } else if report {
-            ui.invoke_dismiss_report();
-            ui.invoke_notify(NoticeKind::Info, tr!(
-                "ZIP готов. При желании прикрепите его к форме GitHub.",
-                "ZIP ready. You can attach it to the GitHub form."
-            ).into());
+            return;
         }
+        if !ui.get_reviewing() || ui.get_report_busy() {
+            return;
+        }
+        let ticket = ui.get_report_job().wrapping_add(1);
+        ui.set_report_job(ticket);
+        ui.set_report_busy(true);
+        ui.set_report_error(Default::default());
+        let root = root.clone();
+        let text = ui.get_report_text().to_string();
+        let previous = ui.get_report_zip().to_string();
+        let show_only = action == FeedbackAction::ShowZip;
+        win::off_ui(
+            &ui,
+            move || package(&root, &text, &previous).ok(),
+            move |ui, path| {
+                if ui.get_report_job() != ticket || !ui.get_reviewing() {
+                    return;
+                }
+                let Some(path) = path else {
+                    ui.set_report_busy(false);
+                    ui.set_report_zip(Default::default());
+                    ui.set_report_link(Default::default());
+                    ui.set_report_error(
+                        tr!(
+                            "Не удалось подтвердить создание ZIP. Проверьте место на диске и доступ к папке logs.",
+                            "Could not confirm ZIP creation. Check disk space and access to the logs folder."
+                        ).into(),
+                    );
+                    return;
+                };
+                open_attachment(ui, path, link, show_only, reveal, browse);
+            },
+        );
     });
 }
 
@@ -204,17 +331,23 @@ fn install_folder(ui: &MainWindow) {
     let weak = ui.as_weak();
     ui.on_report_folder(move || {
         let Some(ui) = weak.upgrade() else { return };
-        if !mkx_log::report_directory(&settings::data_dir()).is_ok_and(|dir| win::open_folder(&dir))
-        {
-            ui.invoke_notify(
-                NoticeKind::Warning,
-                tr!(
-                    "Не удалось открыть папку отчётов.",
-                    "Could not open the reports folder."
-                )
-                .into(),
-            );
-        }
+        let root = settings::data_dir();
+        win::shell(
+            &ui,
+            move || mkx_log::report_directory(&root).is_ok_and(|dir| win::open_folder(&dir)),
+            |ui, ok| {
+                if !ok {
+                    ui.invoke_notify(
+                        NoticeKind::Warning,
+                        tr!(
+                            "Не удалось открыть папку отчётов.",
+                            "Could not open the reports folder."
+                        )
+                        .into(),
+                    );
+                }
+            },
+        );
     });
 }
 
@@ -222,9 +355,24 @@ fn install_folder(ui: &MainWindow) {
 mod tests {
     use super::*;
     #[test]
+    fn report_time_uses_the_local_timestamp_not_the_time_of_opening() {
+        assert_eq!(
+            report_time("MKX Hub game exit v1\ntime=2026-12-27 18:21:58.678\ncomponent=Game\n"),
+            "27.12.2026  18:21:58"
+        );
+        assert_eq!(
+            report_time("report\ntime=1798384918678\n"),
+            mkx_archive::search::timestamp_label(1798384918)
+        );
+        assert!(report_time("no timestamp").is_empty());
+    }
+
+    #[test]
     fn only_versions_reach_forms() {
         for (idea, template) in [(true, "feature_request"), (false, "bug_report")] {
             assert!(url(idea, "1.0.0-beta.1", "").ends_with("&plugin=1.0.0-beta.1"));
+            assert!(url(idea, "1.0.0-rc.1", "").ends_with("&plugin=1.0.0-rc.1"));
+            assert_eq!(url(idea, "1.0.0-rc.1&body=hidden", ""), url(idea, "", ""));
             assert_eq!(url(idea, "1.0.0-beta.1&body=hidden", ""), url(idea, "", ""));
             let link = url(idea, "1.2.3", "26100");
             assert_eq!(

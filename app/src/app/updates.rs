@@ -179,18 +179,24 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) -> slint::Tim
     });
     let weak = ui.as_weak();
     ui.on_open_release(move || {
-        if let Some(ui) = weak.upgrade()
-            && !win::open_release(&ui.get_release_version())
-        {
-            ui.invoke_notify(
-                NoticeKind::Warning,
-                tr!(
-                    "Не удалось открыть страницу релиза.",
-                    "Could not open the release page."
-                )
-                .into(),
-            );
-        }
+        let Some(ui) = weak.upgrade() else { return };
+        let version = ui.get_release_version().to_string();
+        win::shell(
+            &ui,
+            move || win::open_release(&version),
+            |ui, opened| {
+                if !opened {
+                    ui.invoke_notify(
+                        NoticeKind::Warning,
+                        tr!(
+                            "Не удалось открыть страницу релиза.",
+                            "Could not open the release page."
+                        )
+                        .into(),
+                    );
+                }
+            },
+        );
     });
     let weak = ui.as_weak();
     let s = state.clone();

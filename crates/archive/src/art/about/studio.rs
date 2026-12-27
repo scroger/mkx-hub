@@ -1,9 +1,15 @@
 //! Static About scenes. The game supplies the meshes, materials and pose.
 //! The launcher draws one still in its artwork worker, never in the game.
+mod actors;
+mod feature;
 mod math;
 mod mesh;
 mod raster;
+mod resources;
+mod smoke;
+mod versus;
 use super::{Block, Icon, decode_rows, mix, read_blocks, unit};
+use feature::{Hit, Stage};
 use math::V;
 use mesh::Triangle;
 use raster::{Camera, Frame, Light, Surface};
@@ -57,6 +63,24 @@ impl Texture {
     }
 }
 
+struct Maps {
+    diffuse: Texture,
+    normal: Texture,
+}
+
+impl Maps {
+    fn load(dir: &Path, diffuse: &str, normal: &str) -> Option<Self> {
+        Some(Self {
+            diffuse: resources::texture(dir, diffuse)?,
+            normal: resources::texture(dir, normal)?,
+        })
+    }
+}
+
+fn gray(x: f32) -> V {
+    V(x, x, x)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Material {
     Mask,
@@ -66,6 +90,7 @@ enum Material {
     Skin,
     Hair,
     Floor,
+    Part(u8),
 }
 
 struct Set {
@@ -124,6 +149,7 @@ impl Set {
             uv: V(u, v, 0.),
             normal: V(1., y, z).normalized(),
             material: Material::Floor,
+            face: 0,
         }
     }
     fn shade(&self, hit: Surface, ray: V) -> V {
@@ -132,6 +158,7 @@ impl Set {
             uv: V(u, v, _),
             normal,
             material,
+            ..
         } = hit;
         let n = if normal.dot(ray) > 0. {
             -normal
@@ -161,6 +188,7 @@ impl Set {
             Material::Wood => (self.maps[0].sample(u, v), 22.),
             Material::Iron => (self.maps[1].sample(u, v), 14.),
             Material::Hair => (self.maps[3].sample(u, v) * 0.56, 14.),
+            Material::Part(_) => return V::default(),
         };
         let mut color = base
             * if self.mask {
@@ -348,6 +376,9 @@ pub(super) fn render(
     pixels: &mut [u8],
     mut alternate: Option<&mut [u8]>,
 ) -> Option<()> {
+    if matches!(choice.scene, super::Scene::Versus | super::Scene::Smoke) {
+        return feature::render(folder, width, height, choice, pixels, alternate);
+    }
     let mask = choice.scene == super::Scene::Mask;
     let set = Set::load(folder, mask, choice.close, choice.rocker)?;
     let camera = Camera::new(width, height, mask, choice.close);
@@ -366,6 +397,29 @@ pub(super) fn render(
         height,
         color: choice.color,
     };
+    paint_rows(
+        width,
+        height,
+        pixels,
+        alternate.as_deref_mut(),
+        |start, rgb, pair| view.rows(start, rgb, pair),
+    );
+    if !mask {
+        embers(pixels, width, height, choice.color);
+        if let Some(colors) = alternate {
+            embers(colors, width, height, true);
+        }
+    }
+    Some(())
+}
+
+fn paint_rows(
+    width: usize,
+    height: usize,
+    pixels: &mut [u8],
+    mut alternate: Option<&mut [u8]>,
+    paint: impl Fn(usize, &mut [u8], Option<&mut [u8]>) + Sync,
+) {
     let rows = height.div_ceil(4);
     let stride = rows * width * 3;
     let complete = std::thread::scope(|scope| {
@@ -377,28 +431,21 @@ pub(super) fn render(
             .chunks_mut(stride);
         let head = colors.next();
         for (i, stripe) in stripes.enumerate() {
-            let v = &view;
+            let v = &paint;
             let second = colors.next();
             if std::thread::Builder::new()
-                .spawn_scoped(scope, move || v.rows((i + 1) * rows, stripe, second))
+                .spawn_scoped(scope, move || v((i + 1) * rows, stripe, second))
                 .is_err()
             {
                 return false;
             }
         }
-        view.rows(0, first, head);
+        paint(0, first, head);
         true
     });
     if !complete {
-        view.rows(0, pixels, alternate.as_deref_mut());
+        paint(0, pixels, alternate);
     }
-    if !mask {
-        embers(pixels, width, height, choice.color);
-        if let Some(rgb) = alternate {
-            embers(rgb, width, height, true);
-        }
-    }
-    Some(())
 }
 
 #[cfg(test)]

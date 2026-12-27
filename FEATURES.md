@@ -6,7 +6,7 @@
 
 ## Recording
 
-Open the hub **before launching MKX**. Click **Play** or start the game from Steam. Recording and playback require [game integration](#game-integration).
+By default, open the hub **before launching MKX**. Click **Play** or start the game from Steam. Recording and playback require [game integration](#game-integration).
 
 Under **Settings → Match History → Save replays**, choose which matches you want to watch later.
 
@@ -50,8 +50,8 @@ The overlay closes before a real fight. You can reopen it, but **the fight conti
 
 ### Find and watch a match
 
-1. Enter a player name, Steam ID or fighter name. Suggestions appear when you select a field and narrow down as you type. You can search for fighters and variations in English or Russian.
-2. Select a player from the suggestions to find matches under their previous names too. Open **Date and result** to choose a date range and whose wins or losses to find. Both dates are included.
+1. If the summary is visible, choose **Filters**. Enter a player name, Steam ID or fighter name. Suggestions appear when you select a field and narrow down as you type. You can search for fighters and variations in English or Russian.
+2. Select a player from the suggestions to find matches under their previous names too. The field shows the latest known name while the search uses the Steam ID. Choose **More** to filter by match type, date and result. Both dates are included.
 3. Click the play icon in a row or choose **Watch**. If the game is closed, the hub starts it through Steam. In the online menu, **Leave and watch** exits online mode before playback.
 
 A diamond marks your side. The winner appears in gold. Local matches show Player 1 and Player 2 or Bot. Search for these matches by fighter or date.
@@ -72,11 +72,21 @@ A set groups consecutive matches between the same two players with distinct Stea
 
 Open a set to pick a match. Select a player's name at the top to see which fighters they used. The arrows move one match at a time. If a search finds 2 of 9 matches, the set still shows the overall score. Choose **All matches** to see the rest. Turn off **Show sets** to give each match its own row.
 
+Select the **Player 1** column heading to put yourself on the left. Select **Me** beside the diamond to restore the original sides. This preference applies to match history, sets, King of the Hill and Survivor sessions, and profile tables. Other players’ matches retain their original order. Player 1 and Player 2 filters always refer to the original sides.
+
+### King of the Hill and Survivor
+
+In Match History, open **Filters → More** and select **King of the Hill** or **Survivor**. **All online** includes online matches across modes. **Unknown type** finds older matches with no mode or connection information.
+
+With **Show sets** enabled, consecutive matches in either mode form a session for the selected profile. In Survivor, a single round decides the match. Switching opponents or sides keeps the session going. A different mode or a break of at least 15 minutes starts another session. Older recordings cannot distinguish a long wait in the same room from a quick switch to a different room.
+
+The KOTH or SURV badge sits above the score and the match count appears below it. Your wins appear on the left of the score and losses on the right. Player 2 shows the most frequent opponent. Open the session and select **Filters**. Search by opponent name or Steam ID, character or variation, or combine both fields. **Summary** shows the results for these matches. Matches with unknown results do not affect your win rate. The profile counts individual matches but excludes these sessions from head-to-head set statistics.
+
 ## Profile
 
 When you first launch MKX with the hub connected, the game confirms your Steam account. Select the portrait at the top to open or switch profiles. Even when you're browsing a different profile, new matches belong to the account running the game.
 
-The **Game** tab shows up to 10 recent online results, newest on the left. Your score comes first in this strip. Hover over a result to see the opponent or click to open the match.
+The **Game** tab shows up to 10 recent online results, newest on the left. Your score comes first in this strip. Hover over a result to see the opponent or click it to focus that match in the table below.
 
 | Source | What counts |
 | --- | --- |
@@ -89,17 +99,18 @@ The hub keeps the two sources separate. For your profile portrait, it compares l
 
 - **Overview.** Choose a period. Select a chart point or win streak to see the matches behind it. Fight time includes only matches with a known duration.
 - **Fighters and Opponents.** Click a column heading to sort. Pick a fighter to compare variations, or an opponent to see how you played against them.
-- **Matchups.** Select the crossed swords beside a fighter or opponent. Combine fighters, variations and an opponent's name in any order. The 10 latest matches appear below the summary. **Show all matches** opens the full selection.
+- **Matchups.** Select the crossed swords beside a fighter or opponent. Combine fighters, variations and an opponent's name in any order. Once you make a selection, up to 10 recent matches appear. Switching tabs keeps the matchup filters. Select **Summary** to see your results. **Show all matches** opens the full selection.
 - **Matrix.** Rows show your fighters and columns show opposing fighters. Each cell shows your win rate, wins and losses. Colors appear from 30 decided matches per pair. Select a cell to narrow results by variation. Page through columns with **PgUp/PgDn** or **LB/RB** on a controller.
-- **Sets.** The date of the last match determines which period a set belongs to. Open any of the 10 latest sets or choose **Show all sets** to browse the full history.
+- **Sets.** The date of the last match determines which period a set belongs to. Use **Filters** to search the entire period by opponent name or Steam ID. The table shows up to 10 recent sets. **Show all sets** opens the full filtered history.
 
-In Match History, choose **Summary** to see your profile results with the current filters. If only two matches in a set match your filters, only those two count.
+Match history opens on **Summary** when profile results are available. Choose **Filters** to change the selection. If only two matches in a set match your filters, only those two count.
 
 ## Files
 
 | Task | What to do |
 | --- | --- |
-| Watch a recording someone sent you | Drop one file onto the window or select **Open file…**. You can open `.mkxr` files and original MKX recordings, even without an extension. Choose **Save recording** to keep a copy |
+| Watch a recording someone sent you | Drop one file onto the window or select **Import file…**. You can open `.mkxr` files and original MKX recordings, even without an extension. Choose **Save recording** to keep a copy |
+| Add recordings from a folder | Choose **Import from folder…** and select a folder. The hub checks `.mkxr` and `RecentRecording0`–`RecentRecording9` files in that folder, skips subfolders and leaves the originals in place. Importing again won’t create duplicates |
 | Add recent matches | In **Settings → Match History**, select **Import from Steam**. The hub copies available recordings from all local accounts. It leaves the originals in place and skips duplicates |
 | Share a replay | Select **Show in folder** and send the selected file. It may contain player names, Steam IDs and favorite status |
 | Delete a file | Click the trash icon or press **Delete**. Check the filename before confirming. The hub moves the selected copy to `deleted` and keeps the match in your history |
@@ -118,11 +129,11 @@ Open **Start → MKX Hub**. To find the files, enter `%LOCALAPPDATA%\MKX Hub` in
 
 On first launch, choose **Copy** to bring over your previous library. The originals stay in place. A separate recordings folder stays in use. For a backup, exit the hub from the system tray and copy the entire `data` folder and any separate replay folder. To uninstall, exit the hub from the system tray and close MKX. Choose **Windows Settings → Apps → Installed apps → MKX Hub → Uninstall** or run `%LOCALAPPDATA%\MKX Hub\app\Uninstall.exe`. Your library stays in place.
 
-The two ZIPs in beta.3 allow beta.2 to upgrade automatically. No manual ZIP download is needed. Enable **Settings → Application → Beta releases** and select **Check now**. Starting with beta.4, the hub uses the installer, verifies the signed checksums and checks the files. Installation waits until MKX is closed.
+You can update directly from beta.2 or beta.3 to RC1. Close MKX. Under **Settings → Application**, select **Automatic**, enable **Beta releases** and select **Check now**. The hub verifies the signed checksums, downloads the app ZIP and checks its contents against the expected hash. Restart the hub after the download finishes. **Notify only** shows a link to the release.
 
-If you skipped beta.3 and your older installation cannot update, close MKX and exit the hub. Uninstall the old app in Windows Settings and install the new version from a verified Setup.exe. Uninstalling keeps the library and settings. Do not remove the data folder manually.
+For a first installation, download **Setup.exe**. You can skip the ZIP files. Developers use `-symbols.zip` to investigate crashes.
 
-For isolated tests, extract the app ZIP to an empty writable folder. Before launching it, create an empty `MKX-Hub.test` file next to the EXE. This copy keeps its data in that folder. The game itself is still shared, so close both the game and the hub before switching copies.
+To test a build from source separately, extract the ZIP you built into an empty, writable folder. Before running it, create an empty `MKX-Hub.test` file next to the EXE. This copy keeps its data in that folder. The game is shared, so close both the game and the hub before switching copies.
 
 **Your online match history won’t carry over if you reinstall Windows or move the hub to another PC.** Keep the `.mkxr` files for replays you want to watch on another PC.
 
@@ -131,6 +142,10 @@ For isolated tests, extract the app ZIP to an empty writable folder. Before laun
 ### Game integration
 
 Close MKX. Under **Settings → Game → Set up**, choose **Install** or **Connect**. The hub uses the bundled Ultimate ASI Loader. It creates `dinput8.ini` in the game's `Binaries\Retail` folder to point to the hub's game module and installs `dinput8.dll` if needed. You can install the loader offline.
+
+**Start the hub with MKX.** Set up game integration first. Enable this option under **Settings → Game** to open the hub in the system tray when you start MKX from Steam. Wait for the connection before starting a match. If the hub is already running, a second window won’t open. The hub stays in the tray when you exit MKX.
+
+This option applies to the selected copy on a local drive. Run Steam, MKX and the hub without administrator privileges. If you move the hub or replace its files, turn the option off and on again. With third-party mods, open the hub first to choose how to launch the game.
 
 **MKX Frame Lab 1.0.** Install the mod separately. If the hub recognizes it as your only ASI mod, choose **Continue** to connect for the first time. The hub leaves the mod in place and installs its verified loader if needed. The connection stays in place. The game stays closed until you select **Play** or **Watch** and choose a mode for this session.
 
@@ -154,9 +169,12 @@ If you use the ZIP version, close MKX, select **Disconnect** and turn off automa
 - In **Settings → Game**, choose your MKX folder or disable **60 FPS in menus and cinematics**. The change applies the next time MKX starts and only affects in-engine scenes.
 - In **Settings → Application**, choose the language, startup behavior and interface animations. Starting the hub with Windows leaves the game closed. Click the X icon near the clock to reopen the window. To quit, right-click the icon and select **Exit**.
 - **Home background lighting** is off by default. When enabled, the background brightens on hover or focus. With animations off, it stays bright. Lighting requires hardware acceleration. Restart the hub after changing acceleration.
+- The hub builds the **About** background from your installed MKX files. Play Predator against Alien online, on either side, with the hub open to unlock a chance of seeing their duel. The chance starts at 5% and reaches 25% after nine matches. The hub counts the selected profile’s entire personal match history, even without saved replays.
 - If you turn off **In-game overlay**, the shortcut opens the hub window over a windowed or borderless game. Exclusive fullscreen requires the in-game panel.
 
 ### Updates
+
+Automatic installation requires a writable folder on a local drive. In a network folder you can receive notifications and install updates manually.
 
 **To get future betas, opt in to beta updates.** Even if you installed the first beta, `1.0.0-beta.1`, the hub checks for stable releases only by default.
 
@@ -164,7 +182,7 @@ If you use the ZIP version, close MKX, select **Disconnect** and turn off automa
 2. Choose **Automatic** or **Notify only** and enable **Beta releases**.
 3. To check for updates right away, close the game and select **Check now**. **Do not check** also disables manual checks.
 
-In automatic mode the hub verifies the signature and checksum of the download. It installs updates before starting MKX or when the hub restarts. To update manually, close MKX and exit the hub from the system tray. Replace `MKX-Hub.exe` and `MKX-Hub.asi` together. Keep your recordings folder and `settings.json`.
+Automatic mode verifies the signature and checksum of the download. The update installs before MKX starts or when the hub restarts. To update manually, close MKX and exit the hub from the system tray. Uninstall the previous version in Windows Settings, then run the verified installer for the new version. Your history, replays and settings stay in place.
 
 ## Troubleshooting
 

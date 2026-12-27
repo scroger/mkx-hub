@@ -3,8 +3,9 @@ use mkx_ipc::profile::Score;
 
 // All right-aligned profile controls share the account column.
 const INSET: f32 = 2. * PROFILE_INSET as f32;
-const FIELD_STEP: f32 = 630.;
-const FIELD_WIDTH: f32 = 596.;
+pub(super) const FILTER_LEFT: f32 = 36. + INSET;
+const FIELD_STEP: f32 = (1928. - 2. * INSET - RESET_WIDTH) / 3.;
+const FIELD_WIDTH: f32 = FIELD_STEP - INSET;
 
 pub(super) const RAIL_WIDTH: f32 = 430.;
 pub(super) const RAIL_LEFT: f32 = 1964. - RAIL_WIDTH;
@@ -167,21 +168,12 @@ impl View {
             } else {
                 period_labels(c.english)[usize::from(t.preset)].to_owned()
             };
-            if active == 1 && self.roster.is_some_and(|q| q.source == 4) {
-                c.text(
-                    [RAIL_LEFT, 280., RAIL_WIDTH, 56.],
-                    c.t("Всё время", "All time"),
-                    SECONDARY,
-                    true,
-                );
-            } else {
-                c.button(
-                    [RAIL_LEFT, 280., RAIL_WIDTH, 56.],
-                    ChoosePeriod,
-                    &format!("{name}  ›"),
-                    self.choosing_period,
-                );
-            }
+            c.button(
+                [RAIL_LEFT, 280., RAIL_WIDTH, 56.],
+                ChoosePeriod,
+                &format!("{name}  ›"),
+                self.choosing_period,
+            );
             let mut left = 36.;
             for (i, label) in [
                 c.t("Обзор", "Overview"),
@@ -397,21 +389,10 @@ impl Canvas<'_, '_> {
     }
 
     pub(super) fn score_panel(&self, s: &Score, top: f32, height: f32) {
-        self.score_with_popup(s, top, height, None);
-    }
-
-    fn score_with_popup(&self, s: &Score, top: f32, height: f32, popup: Option<(f32, f32)>) {
         let area = [36., top, 1928., height];
         self.score_background(area);
         let y = top + (height - 102.) / 2.;
-        let base = s.rate_base().map(|n| {
-            format!(
-                "{} ({} {} {n})",
-                self.t("% побед", "Win rate"),
-                s.wins,
-                self.t("из", "of")
-            )
-        });
+        let base = s.rate_caption(self.english);
         let fonts = self.ui.fonts().fonts();
         let _small = self.ui.push_font(fonts[2]);
         for (i, (title, value, ink)) in [
@@ -429,9 +410,6 @@ impl Canvas<'_, '_> {
         .enumerate()
         {
             let x = 36. + 482. * i as f32;
-            if popup.is_some_and(|(left, width)| left < x + 482. && left + width > x) {
-                continue;
-            }
             if i > 0 {
                 self.rect([x, top + 14., 2., height - 28.], STAT_DIVIDER);
             }
@@ -469,7 +447,7 @@ impl Canvas<'_, '_> {
             false,
         );
     }
-    fn link(&mut self, r: Rect, t: Target, label: &str, highlight: bool) {
+    pub(super) fn link(&mut self, r: Rect, t: Target, label: &str, highlight: bool) {
         self.hits.push((r, t));
         let focused = self.focus == Some(t);
         if focused {
@@ -734,11 +712,18 @@ impl View {
             c.status(p, 290., top + 142., 706.);
             if full {
                 let score = &p.local;
+                let caption = score.short_rate_caption(c.english);
                 for (i, (name, val, ink)) in [
                     (c.t("Матчи", "Matches"), &score.played, TEXT),
                     (c.t("Победы", "Wins"), &score.wins, STAT_WIN),
                     (c.t("Поражения", "Losses"), &score.losses, STAT_LOSS),
-                    (c.t("% побед", "Win rate"), &score.rate, STAT_RATE),
+                    (
+                        caption
+                            .as_deref()
+                            .unwrap_or_else(|| c.t("% побед", "Win rate")),
+                        &score.rate,
+                        STAT_RATE,
+                    ),
                 ]
                 .into_iter()
                 .enumerate()
@@ -763,7 +748,9 @@ impl View {
                 c.text([1017. - w, top + 292., w, 44.], caption, SECONDARY, false);
                 let positions = recent_rects(&p.recent, top);
                 for (i, (r, rect)) in p.recent.iter().zip(positions).enumerate() {
-                    c.hits.push((rect, Recent(i)));
+                    if i < self.samples.len() {
+                        c.hits.push((rect, Recent(i)));
+                    }
                     let (fill, edge) = match r.result {
                         1 => (RESULT_WIN_FILL, RESULT_WIN_BORDER),
                         -1 => (RESULT_LOSS_FILL, RESULT_LOSS_BORDER),
@@ -842,7 +829,7 @@ impl View {
             return;
         }
         c.text(
-            [36., 700., 920., 62.],
+            [36., 686., 920., 48.],
             c.t("Последние матчи", "Latest matches"),
             TEXT,
             false,
@@ -850,8 +837,35 @@ impl View {
         let _body = c.ui.push_font(fonts[1]);
         let label = c.t("История матчей ›", "Match History ›");
         let w = c.ui.calc_text_size(label)[0].ceil();
-        c.link([1964. - w, 700., w, 62.], History, label, true);
+        let x = 1964. - w;
+        c.hits.push(([x, 686., w, 48.], History));
+        let ink = if c.focus == Some(History) {
+            ACCENT
+        } else {
+            STAT_RATE
+        };
+        c.text([x, 686., w, 48.], label, ink, true);
+        if c.focus == Some(History) {
+            c.rect([x, 730., w, 2.], ink);
+        }
         if !p.loading {
+            let start = self.home_start;
+            let end = (start + HOME_ROWS).min(self.samples.len());
+            if end > start {
+                let _small = c.ui.push_font(fonts[2]);
+                let range = if end == start + 1 {
+                    format!("{} / {}", end, self.samples.len())
+                } else {
+                    format!("{}–{} / {}", start + 1, end, self.samples.len())
+                };
+                c.text([x - 264., 686., 176., 48.], &range, SECONDARY, true);
+                if start > 0 {
+                    c.button([x - 326., 686., 56., 48.], PreviewScroll(false), "‹", false);
+                }
+                if end < self.samples.len() {
+                    c.button([x - 82., 686., 56., 48.], PreviewScroll(true), "›", false);
+                }
+            }
             self.list_rows(c, true);
         }
     }
@@ -981,6 +995,19 @@ impl View {
             c.button([1156., 1108., 84., 64.], PreviewScroll(true), "›", false);
         }
     }
+    fn profile_panels(&self, c: &mut Canvas, filters: bool, allow_summary: bool) {
+        c.panel_toggle(
+            [1756., 424., 208., 60.],
+            Target::ProfilePanel,
+            filters,
+            allow_summary,
+        );
+        if filters {
+            let panel = [36., 496., 1928., 102.];
+            c.rect(panel, PANEL);
+            c.frame(panel, STAT_DIVIDER);
+        }
+    }
     pub(super) fn sets_layout(&self, c: &mut Canvas) {
         let t = &self.profile.trend;
         let fonts = c.ui.fonts().fonts();
@@ -992,9 +1019,37 @@ impl View {
         };
         let show = mkx_ipc::profile::SETS;
         let available = !self.profile.loading && t.metric(show).is_some_and(|m| m.enabled);
+        self.profile_panels(c, self.profile_filters, true);
+        let title = if self.profile_filters || self.set_search.is_empty() {
+            c.t("Сеты за выбранный период", "Sets in this period")
+        } else {
+            &self.set_search
+        };
+        c.text(
+            [FILTER_LEFT, 424., 1680. - INSET, 60.],
+            title,
+            SECONDARY,
+            false,
+        );
+        if self.profile_filters {
+            self.scope_field(
+                c,
+                8,
+                [FILTER_LEFT, 512., 1928. - RESET_WIDTH - 3. * INSET, 68.],
+            );
+            c.filter_reset(
+                1964. - INSET,
+                512.,
+                68.,
+                Target::ResetSets,
+                !self.set_search.is_empty() || !self.set_key.is_empty(),
+            );
+        }
         if !available {
             let note = if self.profile.loading {
                 c.t("Считаем результаты…", "Loading results…")
+            } else if !self.set_search.is_empty() {
+                c.t("Нет сетов с этим соперником", "No sets with this opponent")
             } else if t.sets.is_empty() && !t.note.is_empty() {
                 &t.note
             } else {
@@ -1003,26 +1058,28 @@ impl View {
             c.text([36., 700., 1928., 112.], note, SECONDARY, true);
             return;
         }
-        let area = [36., 426., 1928., 110.];
-        c.score_background(area);
-        let width = 1928. / step as f32;
-        for (i, m) in t.sets.iter().take(step).enumerate() {
-            let x = 36. + width * i as f32;
-            if i > 0 {
-                c.rect([x, 440., 2., 82.], STAT_DIVIDER);
+        if !self.profile_filters {
+            let area = [36., 496., 1928., 102.];
+            c.score_background(area);
+            let width = 1928. / step as f32;
+            for (i, m) in t.sets.iter().take(step).enumerate() {
+                let x = 36. + width * i as f32;
+                if i > 0 {
+                    c.rect([x, 510., 2., 74.], STAT_DIVIDER);
+                }
+                let _small = c.ui.push_font(fonts[2]);
+                c.text(
+                    [x + INSET, 496., width - INSET - 12., 40.],
+                    &m.title,
+                    SECONDARY,
+                    false,
+                );
+                c.stat_number(
+                    [x + INSET, 533., width - INSET - 12., 56.],
+                    &m.value,
+                    [TEXT, STAT_WIN, STAT_LOSS, STAT_RATE, TEXT, TEXT][i],
+                );
             }
-            let _small = c.ui.push_font(fonts[2]);
-            c.text(
-                [x + INSET, 429., width - INSET - 12., 46.],
-                &m.title,
-                SECONDARY,
-                false,
-            );
-            c.stat_number(
-                [x + INSET, 470., width - INSET - 12., 64.],
-                &m.value,
-                [TEXT, STAT_WIN, STAT_LOSS, STAT_RATE, TEXT, TEXT][i],
-            );
         }
         c.button(
             [RAIL_LEFT, 1108., RAIL_WIDTH, 64.],
@@ -1422,7 +1479,6 @@ impl View {
         let people = q.source == 5;
         let duel = q.against.is_some();
         let local = q.source == 0 || people;
-        let usage = q.source == 4;
         let mut y = 422.;
         if (1..=3).contains(&q.source) {
             c.score_panel(&self.profile.mkx[self.profile_mode], 422., 112.);
@@ -1438,7 +1494,7 @@ impl View {
         if people {
             let active = self.edit == Some(6);
             let value = if self.opponent_search.is_empty() {
-                c.t("Ник или Steam ID", "Name or Steam ID")
+                c.t("Ник или SteamID соперника", "Opponent’s name or Steam ID")
             } else {
                 &self.opponent_search
             };
@@ -1509,43 +1565,21 @@ impl View {
                 false,
             );
             y += 80.;
-        } else if local || usage {
+        } else if local {
             c.text(
-                [36., y, 1270., 68.],
-                if usage {
-                    &data.note
-                } else {
-                    c.t(
-                        "Выберите персонажа, чтобы увидеть вариации",
-                        "Select a fighter to see variations",
-                    )
-                },
+                [36., y, 1928., 68.],
+                c.t(
+                    "Выберите персонажа, чтобы увидеть его вариации",
+                    "Select a fighter to see variations",
+                ),
                 SECONDARY,
                 false,
-            );
-            c.button(
-                [1320., y, 644., 68.],
-                RosterCmd(Source(if usage { 0 } else { 4 })),
-                if usage {
-                    c.t("К вариациям", "Back to variations")
-                } else {
-                    c.t("Кем я играю чаще всего", "Most played fighters")
-                },
-                usage,
             );
             y += 80.;
         }
         c.rect([36., y, 1928., 68.], TABLE_TITLE);
-        let cell = if usage {
-            360.
-        } else if people {
-            284.
-        } else if local {
-            250.
-        } else {
-            284.
-        };
-        let x = 1964. - if local { 332. } else { 0. } - cell * if usage { 3. } else { 4. };
+        let cell = if local && !people { 250. } else { 284. };
+        let x = 1964. - if local { 332. } else { 0. } - cell * 4.;
         let popup = self.rival_picker();
         let hint_bottom = 510. + 104. * data.rows.len() as f32;
         let covered = |column: usize, top: f32| {
@@ -1563,18 +1597,7 @@ impl View {
             SECONDARY,
             false,
         );
-        if usage {
-            for (i, title) in [
-                c.t("Статистика лаунчера", "Launcher stats"),
-                "MKX",
-                c.t("Максимум", "Maximum"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                c.text([x + i as f32 * cell, y, cell, 68.], title, SECONDARY, true);
-            }
-        } else {
+        {
             for (i, title) in [
                 c.t("Матчи", "Matches"),
                 c.t("Победы", "Wins"),
@@ -1638,7 +1661,7 @@ impl View {
             let area = [36., y, x - 36., h];
             let expand = Self::roster_target(data, i, ReadRow(i)).unwrap_or(ReadRow(i));
             let selectable = local;
-            let highlighted = usage && self.usage_portrait == Some(r.fighter.portrait);
+            let highlighted = !local && self.featured_portrait == Some(r.fighter.portrait);
             c.rect(
                 [36., y, 1928., h],
                 if highlighted || c.focus == Some(expand) {
@@ -1669,17 +1692,9 @@ impl View {
                 }
             }
             if !people {
-                if usage {
-                    c.text(
-                        [36., y, 72., h],
-                        &(q.offset + i + 1).to_string(),
-                        METADATA,
-                        true,
-                    );
-                }
                 let left = if child {
                     162.
-                } else if local || usage {
+                } else if local {
                     110.
                 } else {
                     62.
@@ -1698,19 +1713,14 @@ impl View {
                 );
             }
             let s = &r.score;
-            for (i, value) in [&s.played, &s.wins, &s.losses, &s.rate]
-                .iter()
-                .enumerate()
-                .take(if usage { 3 } else { 4 })
-            {
+            for (i, value) in [&s.played, &s.wins, &s.losses, &s.rate].iter().enumerate() {
                 if covered(i, y) {
                     continue;
                 }
-                let ink = match (usage, i) {
-                    (true, 0 | 1) => SECONDARY,
-                    (true, 2) | (false, 3) => STAT_RATE,
-                    (false, 1) => STAT_WIN,
-                    (false, 2) => STAT_LOSS,
+                let ink = match i {
+                    1 => STAT_WIN,
+                    2 => STAT_LOSS,
+                    3 => STAT_RATE,
                     _ => TEXT,
                 };
                 c.text([x + i as f32 * cell, y, cell, h], value, ink, true);
@@ -1789,95 +1799,84 @@ impl View {
         let q = &p.query;
         let picking = q.field != 0;
         let busy = self.unapplied() || self.profile.loading;
-        let filters = [36., 426., 1928., 130.];
-        c.rect(filters, PANEL);
-        c.frame(filters, STAT_DIVIDER);
-        c.text(
-            [36. + INSET, 432., 1928. - 2. * INSET, 46.],
-            c.t("Поиск матчапа", "Find a matchup"),
-            TEXT,
-            false,
-        );
-        for (i, f) in p.labels.iter().enumerate() {
-            let x = 36. + INSET + FIELD_STEP * i as f32;
-            if q.field as usize == i + 1 {
-                continue;
-            }
-            let selected = !f.name.is_empty();
-            let face = selected && i < 2;
-            let target = DuelCmd(i as u8 + 1);
-            let area = [x, 474., FIELD_WIDTH, 68.];
-            let w = if selected {
-                FIELD_WIDTH - 64.
-            } else {
-                FIELD_WIDTH
-            };
-            c.rect(
-                area,
-                if c.focus == Some(target) {
-                    ROW_SELECTED
-                } else {
-                    CONTROL
-                },
+        let filters = self.profile_filters || !q.picked() || picking;
+        self.profile_panels(c, filters, q.picked());
+        if filters {
+            c.text(
+                [FILTER_LEFT, 424., 1360., 60.],
+                c.t("Поиск матчапа", "Find a matchup"),
+                TEXT,
+                false,
             );
-            c.frame(area, STAT_DIVIDER);
-            if !busy {
-                c.hits.push(([x, 474., w, 68.], target));
-            }
-            if face {
-                c.profile_portrait(f.portrait, f.variation, [x + 10., 483., 50., 50.], 0);
-            }
-            let left = if face { 74. } else { 18. };
-            let label = if selected {
-                &f.name
-            } else {
-                Self::filter_hint(c, i)
-            };
-            let _small =
-                (c.ui.calc_text_size(label)[0] > w - left - 12.).then(|| c.ui.push_font(fonts[2]));
-            if i == 2 && !p.opponent_id.is_empty() {
-                let _small = c.ui.push_font(fonts[2]);
-                c.text([x + left, 474., w - left - 12., 34.], label, TEXT, false);
-                c.text(
-                    [x + left, 508., w - left - 12., 34.],
-                    &p.opponent_id,
-                    STAT_RATE,
-                    false,
+            for (i, f) in p.labels.iter().enumerate() {
+                let x = FILTER_LEFT + FIELD_STEP * i as f32;
+                if q.field as usize == i + 1 {
+                    continue;
+                }
+                let selected = !f.name.is_empty();
+                let face = selected && i < 2;
+                let target = DuelCmd(i as u8 + 1);
+                let area = [x, 512., FIELD_WIDTH, 68.];
+                let w = if selected {
+                    FIELD_WIDTH - 64.
+                } else {
+                    FIELD_WIDTH
+                };
+                c.rect(
+                    area,
+                    if c.focus == Some(target) {
+                        ROW_SELECTED
+                    } else {
+                        CONTROL
+                    },
                 );
-            } else {
-                c.text(
-                    [x + left, 474., w - left - 12., 68.],
-                    label,
-                    if selected { TEXT } else { SECONDARY },
-                    false,
-                );
+                c.frame(area, STAT_DIVIDER);
+                if !busy {
+                    c.hits.push(([x, 512., w, 68.], target));
+                }
+                if face {
+                    c.profile_portrait(f.portrait, f.variation, [x + 10., 521., 50., 50.], 0);
+                }
+                let left = if face { 74. } else { 18. };
+                let label = if selected {
+                    &f.name
+                } else {
+                    Self::filter_hint(c, i)
+                };
+                let _small = (c.ui.calc_text_size(label)[0] > w - left - 12.)
+                    .then(|| c.ui.push_font(fonts[2]));
+                if i == 2 && !p.opponent_id.is_empty() {
+                    let _small = c.ui.push_font(fonts[2]);
+                    c.text([x + left, 512., w - left - 12., 34.], label, TEXT, false);
+                    c.text(
+                        [x + left, 546., w - left - 12., 34.],
+                        &p.opponent_id,
+                        STAT_RATE,
+                        false,
+                    );
+                } else {
+                    c.text(
+                        [x + left, 512., w - left - 12., 68.],
+                        label,
+                        if selected { TEXT } else { SECONDARY },
+                        false,
+                    );
+                }
+                if selected && !busy {
+                    c.link(
+                        [x + FIELD_WIDTH - 62., 514., 60., 64.],
+                        DuelCmd(i as u8 + 4),
+                        "×",
+                        false,
+                    );
+                }
             }
-            if selected && !busy {
-                c.link(
-                    [x + FIELD_WIDTH - 62., 476., 60., 64.],
-                    DuelCmd(i as u8 + 4),
-                    "×",
-                    false,
-                );
-            }
-        }
-
-        if busy || !p.enabled && !picking {
-            let score_area = [36., 570., 1928., 102.];
-            c.rect(score_area, PANEL);
-            c.frame(score_area, STAT_DIVIDER);
-            let note = if busy {
-                c.t("Считаем результаты…", "Loading results…")
-            } else {
-                &p.note
-            };
-            c.text(score_area, note, SECONDARY, true);
-        } else {
-            c.score_with_popup(
-                &p.score,
-                570.,
-                102.,
-                picking.then(|| Self::picker_bounds(q.field)),
+            c.filter_reset(
+                1964. - INSET,
+                512.,
+                68.,
+                DuelCmd(10),
+                !busy && (q.picked() || !q.search.is_empty()),
             );
         }
         if q.nested() {
@@ -1887,6 +1886,34 @@ impl View {
                 c.t("‹ Назад", "‹ Back"),
                 false,
             );
+        }
+        if !q.picked() {
+            c.text(
+                [36., 680., 1928., 112.],
+                c.t(
+                    "Сначала выберите бойца, вариацию или соперника",
+                    "Choose a character, variation or opponent first",
+                ),
+                SECONDARY,
+                true,
+            );
+            if picking {
+                self.picker_layout(c, p);
+            }
+            return;
+        }
+        if busy || !p.enabled && !picking {
+            let score_area = [36., 680., 1928., 102.];
+            c.rect(score_area, PANEL);
+            c.frame(score_area, STAT_DIVIDER);
+            let note = if busy {
+                c.t("Считаем результаты…", "Loading results…")
+            } else {
+                &p.note
+            };
+            c.text(score_area, note, SECONDARY, true);
+        } else if !filters {
+            c.score_panel(&p.score, 496., 102.);
         }
         let view = [RAIL_LEFT, 1108., RAIL_WIDTH, 64.];
         let caption = c.t("Показать все матчи", "Show all matches");
@@ -1911,42 +1938,49 @@ impl View {
                 "Персонаж или вариация соперника",
                 "Opponent’s fighter or variation",
             ),
-            _ => c.t("Ник или Steam ID", "Name or Steam ID"),
+            _ => c.t("Ник или SteamID соперника", "Opponent’s name or Steam ID"),
         }
     }
     fn picker_bounds(field: u8) -> (f32, f32) {
-        let x = 36. + INSET + FIELD_STEP * f32::from(field - 1);
+        let x = FILTER_LEFT + FIELD_STEP * f32::from(field - 1);
         let width = suggestion_width(field == 3);
         (x.min(1964. - INSET - width), width)
     }
     fn picker_layout(&self, c: &mut Canvas, p: &mkx_ipc::profile::DuelPage) {
         use Target::*;
-        c.hits.clear();
+        c.hits.retain(|(_, t)| *t == DuelCmd(10));
         let q = &p.query;
         let i = usize::from(q.field - 1);
-        let x = 36. + INSET + FIELD_STEP * i as f32;
+        let x = FILTER_LEFT + FIELD_STEP * i as f32;
         let empty = q.search.is_empty();
         let hint = if empty {
             Self::filter_hint(c, i)
         } else {
             &q.search
         };
-        let input = [x, 474., FIELD_WIDTH, 68.];
+        let input = [x, 512., FIELD_WIDTH, 68.];
         c.rect(input, CONTROL);
         if c.focus != Some(Edit(7)) {
             c.frame(input, GOLD);
         }
         c.hits.push((input, Edit(7)));
+        let text_width = FIELD_WIDTH - 16. - 64. - 12.;
         let mut start = 0;
-        while start < hint.len() && c.ui.calc_text_size(&hint[start..])[0] > 484. {
-            start += hint[start..].chars().next().unwrap().len_utf8();
+        if !empty {
+            while start < hint.len() && c.ui.calc_text_size(&hint[start..])[0] > text_width - 6. {
+                start += hint[start..].chars().next().unwrap().len_utf8();
+            }
         }
-        c.text(
-            [x + 16., 474., 510., 68.],
-            &hint[start..],
-            if empty { SECONDARY } else { TEXT },
-            false,
-        );
+        {
+            let _small = (empty && c.ui.calc_text_size(hint)[0] > text_width)
+                .then(|| c.ui.push_font(c.ui.fonts().fonts()[2]));
+            c.text(
+                [x + 16., 512., text_width, 68.],
+                &hint[start..],
+                if empty { SECONDARY } else { TEXT },
+                false,
+            );
+        }
         if self.edit == Some(7) {
             let caret = x
                 + 16.
@@ -1955,10 +1989,10 @@ impl View {
                 } else {
                     c.ui.calc_text_size(&hint[start..])[0] + 4.
                 };
-            c.rect([caret, 488., 2., 40.], TEXT);
+            c.rect([caret, 526., 2., 40.], TEXT);
         }
         c.link(
-            [x + FIELD_WIDTH - 62., 476., 60., 64.],
+            [x + FIELD_WIDTH - 62., 514., 60., 64.],
             DuelCmd(11),
             "×",
             false,
@@ -1971,24 +2005,24 @@ impl View {
         } else {
             12. + count as f32 * 104.
         };
-        let footer = 550. + list_height - 10.;
+        let footer = 588. + list_height - 10.;
         let height = list_height + if paged { 72. } else { 0. };
-        let area = [left, 550., width, height];
+        let area = [left, 588., width, height];
         c.rect(area, PANEL);
         c.frame(area, GOLD);
         if count == 0 {
             let _small = c.ui.push_font(c.ui.fonts().fonts()[2]);
             if let Some((a, b)) = p.note.split_once(". ") {
                 c.text(
-                    [left + 12., 560., width - 24., 46.],
+                    [left + 12., 598., width - 24., 46.],
                     &format!("{a}."),
                     SECONDARY,
                     true,
                 );
-                c.text([left + 12., 606., width - 24., 48.], b, SECONDARY, true);
+                c.text([left + 12., 644., width - 24., 48.], b, SECONDARY, true);
             } else {
                 c.text(
-                    [left + 12., 550., width - 24., height],
+                    [left + 12., 588., width - 24., height],
                     &p.note,
                     SECONDARY,
                     true,
@@ -1997,7 +2031,7 @@ impl View {
             return;
         }
         for (n, item) in p.choices.iter().enumerate() {
-            let y = 556. + n as f32 * 104.;
+            let y = 594. + n as f32 * 104.;
             c.suggestion(
                 [left + 6., y, width - 12., 104.],
                 DuelCmd(20 + n as u8),

@@ -289,6 +289,40 @@ pub fn frame_hints(english: bool) -> [&'static str; 4] {
         ]
     }
 }
+/// No implicit permission from a missing, newer or unreadable settings file.
+pub fn game_start_consent(json: &[u8]) -> Option<Vec<u8>> {
+    #[derive(Deserialize)]
+    struct Setting {
+        version: u32,
+        game_start: Vec<u8>,
+    }
+    if json.len() > 1024 * 1024 {
+        return None;
+    }
+    let raw = json.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(json);
+    let s = serde_json::from_slice::<Setting>(raw).ok()?;
+    (s.version == 1 && !s.game_start.is_empty() && s.game_start.len() <= 8192)
+        .then_some(s.game_start)
+}
+
+#[cfg(test)]
+#[test]
+fn game_launch_is_opt_in_for_supported_settings() {
+    for raw in [
+        "{}",
+        r#"{"game_start":[1]}"#,
+        r#"{"version":1,"game_start":[]}"#,
+        r#"{"version":2,"game_start":[1]}"#,
+        r#"{"version":1,"game_start":"yes"}"#,
+    ] {
+        assert!(game_start_consent(raw.as_bytes()).is_none());
+    }
+    assert_eq!(
+        game_start_consent(br#"{"version":1,"game_start":[2,3]}"#),
+        Some(vec![2, 3])
+    );
+}
+
 /// Only read the startup preference. Other settings remain launcher-owned.
 pub fn smooth_scenes(json: &[u8]) -> bool {
     #[derive(Deserialize)]

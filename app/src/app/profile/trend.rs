@@ -25,24 +25,7 @@ pub(super) fn build(
     };
     let mut t = Trend::new(history, period);
     roster::prepare_opponents(&mut t, players);
-    let sets = t.sets;
-    panel.sets = [
-        (tr!("Сеты", "Sets"), sets.played().to_string()),
-        (tr!("Победы", "Wins"), sets.wins.to_string()),
-        (tr!("Поражения", "Losses"), sets.losses.to_string()),
-        (tr!("% побед", "Win rate"), score(Some(sets)).rate),
-        (tr!("Ничьи", "Draws"), sets.draws.to_string()),
-        (tr!("Без итога", "Unknown"), sets.unknown.to_string()),
-    ]
-    .into_iter()
-    .map(|(title, value)| Metric {
-        title: title.into(),
-        value,
-        enabled: sets.played() > 0,
-        hint: tr!("Сеты за выбранный период", "Sets in selected period").into(),
-        ..Default::default()
-    })
-    .collect();
+    panel.sets = set_metrics(t.sets);
     let r = t.results;
     let played = r.played();
     let timed = played - t.missing_time;
@@ -52,11 +35,17 @@ pub(super) fn build(
     } else {
         format!("{}:{:02}:{:02}", sec / 3600, sec / 60 % 60, sec % 60)
     };
+    let rate = score(Some(r));
+    let caption = rate.short_rate_caption(mkx_locale::english());
     let items = [
         (tr!("Матчи", "Matches"), played, played.to_string()),
         (tr!("Победы", "Wins"), r.wins, r.wins.to_string()),
         (tr!("Поражения", "Losses"), r.losses, r.losses.to_string()),
-        (tr!("% побед", "Win rate"), r.decided(), score(Some(r)).rate),
+        (
+            caption.as_deref().unwrap_or(tr!("% побед", "Win rate")),
+            r.decided(),
+            rate.rate,
+        ),
         (
             tr!("Серия побед", "Win streak"),
             t.current,
@@ -178,4 +167,29 @@ pub(super) fn build(
         })
         .collect();
     (panel, Some(Arc::new(t)))
+}
+
+pub(in crate::app) fn set_metrics(sets: Record) -> Vec<Metric> {
+    let rate = score(Some(sets));
+    let caption = rate.short_rate_caption(mkx_locale::english());
+    [
+        (tr!("Сеты", "Sets"), sets.played().to_string()),
+        (tr!("Победы", "Wins"), sets.wins.to_string()),
+        (tr!("Поражения", "Losses"), sets.losses.to_string()),
+        (
+            caption.as_deref().unwrap_or(tr!("% побед", "Win rate")),
+            rate.rate,
+        ),
+        (tr!("Ничьи", "Draws"), sets.draws.to_string()),
+        (tr!("Без итога", "Unknown"), sets.unknown.to_string()),
+    ]
+    .into_iter()
+    .map(|(title, value)| Metric {
+        title: title.into(),
+        value,
+        enabled: sets.played() > 0,
+        hint: tr!("Сеты за выбранный период", "Sets in selected period").into(),
+        ..Default::default()
+    })
+    .collect()
 }

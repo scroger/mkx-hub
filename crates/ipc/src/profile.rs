@@ -133,7 +133,7 @@ pub struct Profile {
     pub accounts: Vec<AccountChoice>,
     pub steam_active: bool,
     pub unavailable: bool,
-    /// All-time local fighter keys. Zero opens the lifetime usage list.
+    /// All-time local fighter keys. Zero opens the MKX online fighter table.
     pub featured: Vec<u8>,
     pub variations: Vec<String>,
     pub insights: Vec<Insight>,
@@ -170,6 +170,27 @@ impl Score {
             .ok()?
             .checked_add(self.losses.parse().ok()?)?;
         (n > 0 && n < self.played.parse().ok()?).then_some(n)
+    }
+
+    pub fn rate_caption(&self, english: bool) -> Option<String> {
+        let n = self.rate_base()?;
+        Some(if english {
+            format!("Win rate ({} of {n})", self.wins)
+        } else {
+            format!("% побед ({} из {n})", self.wins)
+        })
+    }
+
+    pub fn short_rate_caption(&self, english: bool) -> Option<String> {
+        let n = self.rate_base()?;
+        let title = if self.wins.len() + n.to_string().len() > 5 {
+            "%"
+        } else if english {
+            "Win %"
+        } else {
+            "% побед"
+        };
+        Some(format!("{title} ({}/{n})", self.wins))
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -245,7 +266,7 @@ pub const CHOICE_ROWS: usize = 5;
 
 pub const OPPONENTS: u8 = 5;
 pub const RIVAL_ROW: u8 = 200;
-/// Sources are launcher, MKX online/offline/combined, lifetime usage and opponents.
+/// Sources are launcher, MKX online/offline/combined and opponents. Slot 4 is retired.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RosterQuery {
     /// An opponent handle in the current snapshot, not a Steam ID.
@@ -286,6 +307,7 @@ impl RosterQuery {
 
     pub(crate) fn valid(self) -> bool {
         self.source <= OPPONENTS
+            && self.source != 4
             && self
                 .selected
                 .is_none_or(|id| id > 0 && self.source == OPPONENTS)
@@ -467,6 +489,19 @@ pub struct DuelQuery {
     pub offset: usize,
 }
 impl DuelQuery {
+    /// Reopen the applied matchup without a transient picker, search draft or matrix navigation.
+    pub fn criteria(&self) -> Self {
+        Self {
+            picks: self.picks,
+            against: self.against,
+            outcome: self.outcome,
+            ..Default::default()
+        }
+    }
+
+    pub fn picked(&self) -> bool {
+        self.picks != [0; 2] || self.against.is_some()
+    }
     pub(crate) fn valid(&self) -> bool {
         self.grid.is_none_or(|g| {
             usize::from(g.page) * COLUMNS < FIGHTERS
@@ -770,6 +805,12 @@ mod tests {
             rate: "62.5%".into(),
         };
         assert_eq!(s.rate_base(), Some(8));
+        assert_eq!(
+            s.short_rate_caption(false).as_deref(),
+            Some("% побед (5/8)")
+        );
+        assert_eq!(s.rate_caption(false).as_deref(), Some("% побед (5 из 8)"));
+        assert_eq!(s.rate_caption(true).as_deref(), Some("Win rate (5 of 8)"));
         for (wins, losses) in [
             ("5", "5"),
             ("0", "0"),
@@ -779,7 +820,7 @@ mod tests {
         ] {
             s.wins = wins.into();
             s.losses = losses.into();
-            assert_eq!(s.rate_base(), None);
+            assert_eq!(s.rate_caption(false), None);
         }
     }
 }
