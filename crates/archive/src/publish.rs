@@ -98,7 +98,15 @@ pub fn import(dir: &Path, raw: &[u8]) -> Result<Saved> {
 
 /// Keep origin in the launcher's database, even for an external recording folder.
 pub fn import_in(home: &Path, dir: &Path, raw: &[u8]) -> Result<Saved> {
-    let replay = Replay::parse(raw)?;
+    import_decoded(home, dir, raw, Replay::parse(raw)?)
+}
+
+/// A folder has no per-file preview. Apply the same playback checks before saving.
+pub(super) fn import_selected(home: &Path, dir: &Path, raw: &[u8]) -> Result<Saved> {
+    import_decoded(home, dir, raw, Replay::preview(raw)?)
+}
+
+fn import_decoded(home: &Path, dir: &Path, raw: &[u8], replay: Replay) -> Result<Saved> {
     replay.check_version()?;
     let incoming = if raw.starts_with(MAGIC) {
         indexed_file(raw)?

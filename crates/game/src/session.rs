@@ -201,6 +201,11 @@ pub struct Desktop {
 }
 
 impl Desktop {
+    /// A desktop process may be checking mods before it can activate the session.
+    pub fn reserved() -> bool {
+        present(DESKTOP)
+    }
+
     pub fn reserve() -> io::Result<Self> {
         Ok(Self {
             session: Session {

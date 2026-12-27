@@ -57,6 +57,7 @@ export component Setting inherits Rectangle {
         }
         if root.toggle: Switch {
             text: root.label;
+            accessible-description:root.description;
             enabled: root.available;
             checked: root.active;
             request(on) => { root.change(on); }

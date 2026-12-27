@@ -342,6 +342,7 @@ pub struct Filters<'a> {
     pub until: &'a str,
     pub favorites: bool,
     pub recorded: bool,
+    pub kind: i32,
     pub viewer: &'a str,
     /// All, win, loss, draw, interrupted, unknown.
     pub outcome: i32,
@@ -456,12 +457,12 @@ impl SearchIndex {
         let mut picks = HashMap::<&'static str, [HintStats; 4]>::new();
         let mut db = Connection::open_in_memory()?;
         let tx = db.transaction()?;
-        tx.execute_batch("CREATE TABLE matches(id INTEGER PRIMARY KEY, day INTEGER, favorite INTEGER, outcome INTEGER, recorded INTEGER);
+        tx.execute_batch("CREATE TABLE matches(id INTEGER PRIMARY KEY, day INTEGER, favorite INTEGER, outcome INTEGER, recorded INTEGER, kind INTEGER, private_match INTEGER);
             CREATE TABLE aliases(steam TEXT, name TEXT, nick TEXT, latest INTEGER,
                 PRIMARY KEY(steam,name)) WITHOUT ROWID;
             CREATE TABLE sides(id INTEGER, side INTEGER, nick TEXT, steam TEXT, fighter TEXT, script TEXT, trait TEXT, PRIMARY KEY(id,side)) WITHOUT ROWID;")?;
         {
-            let mut add = tx.prepare("INSERT INTO matches VALUES(?,?,?,?,?)")?;
+            let mut add = tx.prepare("INSERT INTO matches VALUES(?,?,?,?,?,?,?)")?;
             let mut side = tx.prepare("INSERT INTO sides VALUES(?,?,?,?,?,?,?)")?;
             let mut add_name = tx.prepare(
                 "INSERT INTO aliases VALUES(?,?,?,?)
@@ -484,12 +485,30 @@ impl SearchIndex {
                     }
                 }
                 let outcome = e.match_data.as_ref().map_or(0, |m| m.outcome());
+                let mode = e.match_data.as_ref().and_then(|d| d.mode());
                 add.execute(params![
                     id,
                     date,
                     e.meta.favorite,
                     outcome,
-                    e.path().is_some()
+                    e.path().is_some(),
+                    match mode {
+                        m if mkx_record::match_data::is_hill(m) => 2,
+                        m if mkx_record::match_data::is_survivor(m) => 7,
+                        Some("GM_PLAYER_MATCH_ON_1V1") => 3,
+                        Some("GM_PRIVATE_MATCH_ON_1V1") => 4,
+                        _ if local => 5,
+                        _ if e.match_data.as_ref().and_then(|d| d.online()) == Some(true) => 1,
+                        _ => 6,
+                    },
+                    matches!(
+                        mode,
+                        Some(
+                            "GM_PRIVATE_MATCH_ON_1V1"
+                                | crate::sets::PRIVATE_KOTH
+                                | mkx_record::match_data::PRIVATE_SURVIVOR
+                        )
+                    )
                 ])?;
                 let mut first = None;
                 for (i, p) in players.iter().enumerate() {
@@ -638,12 +657,32 @@ impl SearchIndex {
     }
 
     pub fn select(&self, f: &Filters<'_>) -> Result<Vec<usize>, &'static str> {
+        self.select_sides(f, false)
+    }
+
+    pub fn select_opponent(&self, f: &Filters<'_>) -> Result<Vec<usize>, &'static str> {
+        self.select_sides(f, true)
+    }
+
+    fn select_sides(
+        &self,
+        f: &Filters<'_>,
+        exclude_owner: bool,
+    ) -> Result<Vec<usize>, &'static str> {
         let (from, until) = filter_days(f.from, f.until, mkx_locale::english())?;
         let player = player_query(f.player);
         let fighter = fighter_query(f.fighter);
         const ALL: &str = "SELECT id FROM matches WHERE 1";
         let mut sql = String::from(ALL);
         let mut args = Vec::<rusqlite::types::Value>::new();
+        if f.kind == 1 {
+            sql.push_str(" AND (kind BETWEEN 1 AND 4 OR kind=7)");
+        } else if f.kind == 4 {
+            sql.push_str(" AND private_match=1");
+        } else if f.kind != 0 {
+            sql.push_str(" AND kind=?");
+            args.push(f.kind.into());
+        }
         if f.recorded {
             sql.push_str(" AND recorded=1");
         }
@@ -695,6 +734,10 @@ impl SearchIndex {
                 " AND id IN (SELECT id FROM sides WHERE "
             });
             sql.push_str(predicate);
+            if exclude_owner {
+                sql.push_str(" AND steam<>?");
+                args.push(f.viewer.to_owned().into());
+            }
             if searched {
                 sql.push_str(" GROUP BY id HAVING count(*)=1");
             }
@@ -799,6 +842,7 @@ mod tests {
             recording: crate::Recording::Available("renamed.mkxr".into()),
             match_id: None,
             origin: crate::MatchOrigin::File,
+            hill_side: None,
             game_len: 0,
             duplicates: Vec::new(),
             aliases: Vec::new(),

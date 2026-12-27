@@ -68,6 +68,7 @@ pub(super) fn complete(
     ui.set_viewer(mkx_ui::viewer_id(account.unwrap_or_default()).into());
     update_game(&ui, &mut s, pid);
     prepare(&ui, &mut s);
+    super::game_start::check(&ui, &s);
     let pending = offer_association && (background || ui.get_mod_dialog());
     ui.set_offer_association(offer_association && !background);
     if let Some(game) = &s.game

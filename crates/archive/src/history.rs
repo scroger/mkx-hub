@@ -264,6 +264,79 @@ mod tests {
     }
 
     #[test]
+    fn live_hill_sessions_use_the_personal_owner_with_and_without_files() {
+        use crate::sets::{KOTH, Sets};
+        use crate::statistics::History;
+        use mkx_record::history::SteamId;
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        let a = SteamId::try_from(A.parse::<u64>().unwrap()).unwrap();
+        let b = SteamId::try_from(B.parse::<u64>().unwrap()).unwrap();
+        let (mut file, mut event) = online();
+        file.match_data = two_rounds(1).finish(Some(true), Some(KOTH));
+        event.mtch = file.match_data.as_ref().unwrap().bytes().to_vec();
+        event.meta.info.frames = 3600;
+        // Same two fighters throughout. The third match was watched, not played.
+        let owners = [Some(a), Some(a), None, Some(a), Some(a), Some(b), Some(b)];
+        for (i, owner) in owners.into_iter().enumerate() {
+            if i == 3 {
+                event.mtch = two_rounds(1)
+                    .finish(Some(true), Some(crate::sets::PRIVATE_KOTH))
+                    .unwrap()
+                    .bytes()
+                    .to_vec();
+            } else if i == 5 {
+                let mut rounds = LiveRounds::default();
+                rounds.observe(1, 1, [1, 0], true);
+                event.mtch = rounds
+                    .finish(Some(true), Some(mkx_record::match_data::PRIVATE_SURVIVOR))
+                    .unwrap()
+                    .bytes()
+                    .to_vec();
+            }
+            event.owner = owner;
+            event.key.start += 1;
+            event.meta.saved_unix += 120;
+            if i != 0 {
+                event.meta.players.swap(0, 1);
+                event.fingerprint = None;
+            }
+            assert!(observe(dir, &event, || true).unwrap());
+        }
+        fs::write(dir.join("first.mkxr"), file.to_bytes()).unwrap();
+        let snapshot = crate::sync(dir, true).unwrap();
+        assert_eq!(snapshot.entries.len(), 1);
+        for mut rows in [snapshot.into_history(), crate::disconnected(dir).unwrap()] {
+            rows.sort_by_key(|e| e.meta.saved_unix);
+            assert_eq!(rows.len(), 7);
+            assert_eq!(rows[0].hill_side, Some(0));
+            assert_eq!(rows[1].hill_side, Some(1));
+            assert_eq!(rows[2].hill_side, None);
+            for (id, name, starts) in [(a, A, &[0usize, 3][..]), (b, B, &[5usize][..])] {
+                let sets = Sets::for_viewer(&rows, name);
+                let mut score = [0, 0];
+                for &i in starts {
+                    let group = sets.get(i).unwrap();
+                    assert_eq!(group.games, [i, i + 1]);
+                    score[0] += group.wins[0];
+                    score[1] += group.wins[1];
+                }
+                for i in 0..rows.len() {
+                    let mine = starts.iter().any(|&n| i == n || i == n + 1);
+                    assert_eq!(sets.get(i).is_some(), mine);
+                }
+                let history = History::load(dir, id, &jiff::tz::TimeZone::UTC).unwrap();
+                assert!(history.sets(Default::default()).1.is_empty());
+                let result = history
+                    .personal()
+                    .record(rows.iter().filter_map(|e| e.match_id));
+                assert_eq!(score, [result.wins, result.losses]);
+            }
+            assert!(Sets::build(&rows).get(0).is_none());
+        }
+    }
+
+    #[test]
     fn live_quitality_survives_rebuild_and_import_without_claiming_ownership() {
         let home = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();

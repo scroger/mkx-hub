@@ -4,7 +4,7 @@ import { Theme } from "../../crates/ui/theme.slint";
 import { Action } from "../../crates/ui/controls.slint";
 import { Locale } from "../../crates/ui/matches.slint";
 
-export enum AboutLayout { moon, panorama, mask, crossroads }
+export enum AboutLayout { moon, panorama, mask, crossroads, versus, smoke }
 
 component Fact inherits VerticalLayout {
     in property <string> caption;
@@ -111,10 +111,12 @@ export component AboutPage inherits TouchArea {
     in property <bool> compact;
     in property <bool> centered;
     in property <AboutLayout> layout;
-    property <bool> panorama: root.layout == AboutLayout.panorama;
+    property <bool> duel: root.layout == AboutLayout.versus;
+    property <bool> panorama: root.layout == AboutLayout.panorama || root.duel;
+    property <bool> smoke: root.layout == AboutLayout.smoke;
     property <bool> post: root.layout == AboutLayout.crossroads;
     property <bool> mask: root.layout == AboutLayout.mask;
-    out property <bool> use-dragon: root.mask || root.panorama;
+    out property <bool> use-dragon: root.mask || root.panorama || root.smoke;
     property <string> tagline: Locale.text("Запись и просмотр матчей Mortal Kombat X", "Record and watch Mortal Kombat X matches");
     property <string> disclaimer: Locale.text(
         "Неофициальный проект. Не связан с" + (root.wrap-notice ? "\n" : " ") + "Warner Bros. и NetherRealm Studios.",
@@ -129,11 +131,10 @@ export component AboutPage inherits TouchArea {
     property <length> column-width: root.mask && !root.compact ? clamp(root.width * 0.4, Theme.about-mask-min, Theme.about-mask-max)
         : min(Theme.about-column-max, root.width * (0.465 - 0.020 * root.space));
     property <bool> wrap-notice: root.panorama ? root.width < Theme.about-panorama-wrap : !Locale.english && root.column-width < Theme.about-column-wrap;
-    out property <length> mark-width: root.panorama ? (root.compact ? Theme.about-panorama-icon-small : Theme.about-panorama-icon)
+    out property <length> mark-width: root.smoke ? (root.compact ? Theme.about-smoke-icon-small : Theme.about-smoke-icon)
+        : root.panorama ? (root.compact ? Theme.about-panorama-icon-small : Theme.about-panorama-icon)
         : root.mask ? (root.compact ? Theme.about-mask-icon-small : Theme.about-mask-icon)
         : root.compact ? Theme.about-mark-small : root.post ? Theme.about-post-mark : Theme.about-moon-mark;
-    out property <int> pixel-width: round(root.width / 1phx);
-    out property <int> pixel-height: round(root.height / 1phx);
     callback bug();
     callback idea();
 
@@ -143,8 +144,8 @@ export component AboutPage inherits TouchArea {
         base: root.sky;
         target: root.color-sky;
         scene: true;
-        anchor-x: root.panorama ? 0.483 : root.mask ? 0.745 : root.post ? 0.74 : 0.75;
-        anchor-y: root.panorama ? 0.12 : root.mask ? 0.5 : root.post ? 0.51 : 0.26;
+        anchor-x: root.duel ? 0.5 : root.smoke ? 0.67 : root.panorama ? 0.483 : root.mask ? 0.745 : root.post ? 0.74 : 0.75;
+        anchor-y: root.panorama ? 0.12 : root.smoke ? 0.46 : root.mask ? 0.5 : root.post ? 0.51 : 0.26;
         reveal: Theme.animations && root.has-hover && !Theme.dialog-active;
     }
 
@@ -162,9 +163,12 @@ export component AboutPage inherits TouchArea {
     if root.panorama: strip := Rectangle {
         width: root.width * (root.compact ? 0.94 : 0.90);
         height: divider.y + Theme.stroke + self.gutter + self.action-height;
-        y: root.height - self.height - min(root.height * 0.075, root.width * (root.compact ? 0.03 : 0.038));
-        property <length> gutter: root.compact ? Theme.profile-inset : Theme.section-gap;
-        property <length> right-width: min(Theme.about-panorama-side, self.width * (root.compact ? 0.49 : 0.46));
+        y: root.height - self.height - (root.duel ? (root.compact ? Theme.about-versus-gap : Theme.about-versus-bottom)
+            : min(root.height * 0.075, root.width * (root.compact ? 0.03 : 0.038)));
+        property <length> gutter: root.duel ? (root.compact ? Theme.about-versus-gap-small : Theme.about-versus-gap)
+            : root.compact ? Theme.profile-inset : Theme.section-gap;
+        property <length> right-width: root.duel ? min(Theme.about-versus-side, self.width * (root.compact ? 0.49 : 0.48))
+            : min(Theme.about-panorama-side, self.width * (root.compact ? 0.49 : 0.46));
         property <length> action-height: root.compact ? Theme.about-notice-wrap-height : Theme.about-action-height;
 
         identity := Rectangle {
@@ -194,6 +198,7 @@ export component AboutPage inherits TouchArea {
                 }
                 Text {
                     text: root.tagline;
+                    font-size:root.duel && root.compact ? Theme.caption-size : Theme.body-size;
                     height: Theme.about-tagline-height;
                     vertical-alignment: center;
                     color: Theme.about-tagline;
@@ -205,7 +210,7 @@ export component AboutPage inherits TouchArea {
             x: parent.width - self.width;
             y: (identity.height - self.height) / 2;
             compact: root.compact;
-            panorama: true;
+            panorama: !root.duel;
             version: root.version;
             format: root.format;
             license: root.license;
@@ -325,13 +330,31 @@ export component AboutPage inherits TouchArea {
         height: root.height;
         alignment: center;
         spacing: 0px;
-        HubMark {
+        if root.smoke: HorizontalLayout {
+            alignment: center;
+            spacing: root.compact ? Theme.outer-gap : Theme.about-mask-title-gap;
+            height: root.mark-width;
+            if root.mark.width > 0: Image {
+                width: root.mark-width;
+                height: self.width;
+                source: root.mark;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            HubMark {
+                identity: root.identity;
+                height: root.compact ? Theme.about-title-max : Theme.about-mask-icon;
+                width: self.height * self.source.width / max(1, self.source.height);
+            }
+        }
+        if !root.smoke: HubMark {
             identity: root.identity;
             height: root.identity == HubStyle.moon
                 ? (Theme.about-stacked-small + root.space * (Theme.about-stacked - Theme.about-stacked-small))
                 : (Theme.about-title-max + root.space * (Theme.about-panorama-brand - Theme.about-title-max));
         }
-        Rectangle { height: root.compact ? Theme.small-gap : Theme.control-padding; }
+        Rectangle { height: root.smoke ? (root.compact ? Theme.small-gap : Theme.about-smoke-title-gap)
+            : root.compact ? Theme.small-gap : Theme.control-padding; }
         Text {
             text: root.tagline;
             horizontal-alignment: center;
@@ -361,7 +384,7 @@ export component AboutPage inherits TouchArea {
             }
         }
         Facts { warm: root.post; compact: root.compact; version: root.version; format: root.format; license: root.license; }
-        Rectangle { height: root.compact ? Theme.section-gap : Theme.about-action-gap; }
+        Rectangle { height: root.compact ? (root.smoke ? Theme.about-notice-gap : Theme.section-gap) : Theme.about-action-gap; }
         Feedback {
             warm: root.post;
             compact: root.compact;

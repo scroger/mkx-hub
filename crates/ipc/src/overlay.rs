@@ -44,6 +44,12 @@ pub struct Query {
     pub hints: HintKind,
     #[serde(default)]
     pub hint_offset: usize,
+    #[serde(default)]
+    pub kind: i32,
+    #[serde(default)]
+    pub hill_player: String,
+    #[serde(default)]
+    pub hill_fighter: String,
     pub group: Option<u64>,
     pub all: bool,
     pub anchor: Option<u64>,
@@ -92,6 +98,7 @@ pub enum Action {
     Recording(u8),
     Smooth(bool),
     Group(bool),
+    MineLeft(bool),
     Bind {
         hud: bool,
         action: i32,
@@ -111,19 +118,21 @@ pub struct Request {
 impl Request {
     /// Row actions from a home or matchup preview refresh that profile and its rows.
     pub fn expects_profile(&self) -> bool {
-        matches!(
-            self.action,
-            Action::Profile { .. } | Action::Period { .. } | Action::Cancel { profile: true }
-        ) || (self.query.preview_home
-            || self
-                .query
-                .duel
-                .as_ref()
-                .is_some_and(|d| d.field == 0 && d.matrix_page().is_none()))
-            && matches!(
-                self.action,
-                Action::Favorite { .. } | Action::Watch(_) | Action::Restore(_)
-            )
+        let matches = self
+            .query
+            .duel
+            .as_ref()
+            .is_some_and(|d| d.field == 0 && d.matrix_page().is_none());
+        match self.action {
+            Action::Profile { .. } | Action::Period { .. } | Action::Cancel { profile: true } => {
+                true
+            }
+            Action::MineLeft(_) => self.query.preview_home || self.query.preview_sets || matches,
+            Action::Favorite { .. } | Action::Watch(_) | Action::Restore(_) => {
+                self.query.preview_home || matches
+            }
+            _ => false,
+        }
     }
 
     pub fn valid(&self) -> bool {
@@ -134,6 +143,8 @@ impl Request {
         self.session != 0
             && self.serial != 0
             && q.player.len() <= 512
+            && q.hill_player.len() <= 512
+            && q.hill_fighter.len() <= 512
             && q.recent.is_none_or(|id| id > 0 && q.segment.is_none())
             && q.segment.is_none_or(|(g, k)| {
                 g != 0 && (k < crate::profile::METRICS || k == crate::profile::SETS)
@@ -162,6 +173,7 @@ impl Request {
             && q.fighter_key.len() <= 128
             && q.from.len() <= 10
             && q.until.len() <= 10
+            && (0..=7).contains(&q.kind)
             && (0..=5).contains(&q.outcome)
             && (0..=3).contains(&q.perspective)
             && match self.action {
@@ -212,6 +224,8 @@ pub const QUITALITY: &str = "Quitality";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hill: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quitality: bool,
     pub compact_date: String,
     pub playing: bool,
@@ -237,6 +251,9 @@ pub struct Row {
 pub const HINT_LABEL_LIMIT: usize = 2048;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hint {
+    /// Latest display name, independent of the alias list and exact selection key.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub latest: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub subtitle: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -249,7 +266,8 @@ pub struct Hint {
 
 impl Hint {
     pub(crate) fn valid(&self) -> bool {
-        self.info.len() <= 128
+        self.latest.len() <= 256
+            && self.info.len() <= 128
             && self.subtitle.len() <= 300
             && self.label.len() <= HINT_LABEL_LIMIT
             && self.key.len() <= 128
@@ -265,7 +283,13 @@ pub struct Standing {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HillDetail {
+    pub score: crate::profile::Score,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Detail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hill: Option<HillDetail>,
     pub header: Row,
     pub fighters: [Vec<Standing>; 2],
 }
@@ -292,6 +316,8 @@ pub struct Page {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<Box<crate::profile::Profile>>,
     pub grouped: bool,
+    #[serde(default)]
+    pub mine_left: bool,
     pub matches_found: usize,
     pub detail: Option<Detail>,
     pub anchor: Option<usize>,
@@ -330,10 +356,10 @@ impl Page {
                 .profile
                 .as_deref()
                 .is_none_or(crate::profile::Profile::valid)
-            && self
-                .detail
-                .as_ref()
-                .is_none_or(|d| d.fighters.iter().all(|v| v.len() <= 64))
+            && self.detail.as_ref().is_none_or(|d| {
+                d.fighters.iter().all(|v| v.len() <= 64)
+                    && d.hill.as_ref().is_none_or(|h| h.score.valid())
+            })
             && self.anchor.is_none_or(|n| n < self.total)
             && self
                 .summary
@@ -341,9 +367,7 @@ impl Page {
                 .is_none_or(crate::profile::Score::valid)
             && self.breakdown.len() <= 256
             && self.rows.len()
-                <= if request.query.preview_home {
-                    3
-                } else if self.profile.is_some() {
+                <= if self.profile.is_some() {
                     crate::profile::PREVIEW
                 } else {
                     PAGE
@@ -738,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn home_actions_return_only_the_three_latest_matches() {
+    fn home_actions_return_only_the_ten_latest_matches() {
         let mut req = Request {
             session: 1,
             serial: 2,
@@ -751,8 +775,8 @@ mod tests {
         let mut page = Page {
             session: 1,
             serial: 2,
-            total: 4,
-            rows: vec![Row::default(); 3],
+            total: 11,
+            rows: vec![Row::default(); 10],
             profile: Some(Box::default()),
             ..Default::default()
         };
@@ -806,6 +830,14 @@ mod tests {
             assert!(!req.valid());
             req.query.preview_sets = false;
         }
+        req.action = Action::MineLeft(true);
+        assert!(req.valid() && page.matches(&req));
+        req.query.duel = None;
+        req.query.preview_sets = true;
+        assert!(req.valid() && page.matches(&req));
+        req.query.preview_sets = false;
+        req.query.duel = Some(Default::default());
+        req.action = Action::Restore(1);
         page.rows.push(Row::default());
         page.total += 1;
         assert!(!page.matches(&req));

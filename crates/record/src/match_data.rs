@@ -8,6 +8,24 @@ const PRIVATE: &str = "GM_PRIVATE_MATCH_ON_1V1";
 const HEADER: usize = 12;
 const UNKNOWN: u8 = 255;
 const QUITALITY: u8 = 4;
+pub const KOTH: &str = "GM_PLAYER_MATCH_ON_KOTH";
+pub const PRIVATE_KOTH: &str = "GM_PRIVATE_MATCH_ON_KOTH";
+
+pub const SURVIVOR: &str = "GM_PLAYER_MATCH_ON_SURVIVOR";
+pub const PRIVATE_SURVIVOR: &str = "GM_PRIVATE_MATCH_ON_SURVIVOR";
+
+pub fn is_survivor(mode: Option<&str>) -> bool {
+    matches!(mode, Some(SURVIVOR | PRIVATE_SURVIVOR))
+}
+
+pub fn is_room(mode: Option<&str>) -> bool {
+    is_hill(mode) || is_survivor(mode)
+}
+
+pub fn is_hill(mode: Option<&str>) -> bool {
+    matches!(mode, Some(KOTH | PRIVATE_KOTH))
+}
+
 pub const MAX_V1_LEN: usize = HEADER + 31 + 2 * u8::MAX as usize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +50,12 @@ fn supported(online: Option<bool>, mode: &str) -> bool {
         (online, mode),
         (
             Some(true),
-            "GM_PRIVATE_MATCH_ON_1V1" | "GM_PLAYER_MATCH_ON_1V1" | "GM_PLAYER_MATCH_ON_KOTH"
+            "GM_PRIVATE_MATCH_ON_1V1"
+                | "GM_PLAYER_MATCH_ON_1V1"
+                | KOTH
+                | PRIVATE_KOTH
+                | SURVIVOR
+                | PRIVATE_SURVIVOR
         ) | (Some(false), "GM_MULTI_VERSUS_OFF" | "GM_SINGLE_VERSUS_OFF")
     )
 }
@@ -220,9 +243,12 @@ impl LiveRounds {
         }
     }
 
-    fn confirmed(&self) -> Option<[u8; 2]> {
+    fn confirmed(&self, single: bool) -> Option<[u8; 2]> {
         self.final_score.filter(|score| {
-            !self.uncertain && (self.quitality_winner.is_some() || score.contains(&2))
+            !self.uncertain
+                && (self.quitality_winner.is_some()
+                    || score.contains(&2)
+                    || (single && self.sides.len() == 1))
         })
     }
 
@@ -254,13 +280,13 @@ impl LiveRounds {
         ];
         b.extend_from_slice(mode.as_bytes());
         if supported(online, mode) {
-            self.append_result(&mut b, 1);
+            self.append_result(&mut b, 1, is_survivor(Some(mode)));
         }
         Some(MatchData(b))
     }
 
-    fn append_result(self, b: &mut Vec<u8>, source: u8) {
-        if let Some([a, c]) = self.confirmed() {
+    fn append_result(self, b: &mut Vec<u8>, source: u8, single: bool) {
+        if let Some([a, c]) = self.confirmed(single) {
             if let Some(winner) = self.quitality_winner {
                 if b[1] == 2 {
                     b[4..10].copy_from_slice(&[winner, QUITALITY, source, 0, UNKNOWN, UNKNOWN]);
@@ -283,7 +309,8 @@ impl LiveRounds {
     }
 
     pub(crate) fn playback(self, previous: Option<&MatchData>) -> Option<MatchData> {
-        let score = self.confirmed()?;
+        let single = previous.is_some_and(|p| p.online() == Some(true) && is_survivor(p.mode()));
+        let score = self.confirmed(single)?;
         if self.quitality_winner.is_some() {
             let p = previous?;
             if p.online() != Some(true)
@@ -302,7 +329,7 @@ impl LiveRounds {
             None => vec![0; HEADER],
         };
         bytes[0] = 1;
-        self.append_result(&mut bytes, 2);
+        self.append_result(&mut bytes, 2, single);
         Some(MatchData(bytes))
     }
 }
@@ -348,7 +375,9 @@ impl PlaybackRounds {
         if self.loading || self.tick == 0 {
             self.invalidate();
         }
-        if finished && self.rounds.confirmed().is_some() {
+        // The original mode is available only when updating the matching file.
+        // Retain a completed single round here and require Survivor at that point.
+        if finished && self.rounds.confirmed(true).is_some() {
             self.final_tick.get_or_insert(self.tick);
         }
     }
@@ -360,7 +389,7 @@ impl PlaybackRounds {
         // final round and continued playback after it, within the recorded stream.
         (self.final_tick.is_some_and(|t| t < self.tick)
             && self.tick <= frames
-            && self.rounds.confirmed().is_some())
+            && self.rounds.confirmed(true).is_some())
         .then_some(self.rounds)
     }
 }
@@ -688,10 +717,55 @@ mod tests {
     }
 
     #[test]
+    fn survivor_requires_one_confirmed_final_and_a_known_online_mode() {
+        for side in [1, 2] {
+            let score = if side == 1 { [1, 0] } else { [0, 1] };
+            for mode in [SURVIVOR, PRIVATE_SURVIVOR] {
+                let mut live = LiveRounds::default();
+                live.observe(1, side, score, true);
+                let data = live.finish(Some(true), Some(mode)).unwrap();
+                assert!(data.supported_match());
+                assert_eq!(data.result(), Some((side, score.map(|n| n as u8))));
+                let blank = LiveRounds::default()
+                    .finish(Some(true), Some(mode))
+                    .unwrap();
+                assert!(blank.result().is_none());
+                let mut play = PlaybackRounds::default();
+                play.tick(1);
+                play.observe(1, side, score, true);
+                play.tick(2);
+                let updated = play.finish(2).unwrap().playback(Some(&blank)).unwrap();
+                assert_eq!(updated.result(), data.result());
+            }
+        }
+        for (online, mode, last) in [
+            (true, PRIVATE_KOTH, true),
+            (true, PRIVATE, true),
+            (true, PRIVATE_SURVIVOR, false),
+            (false, PRIVATE_SURVIVOR, true),
+        ] {
+            let mut r = LiveRounds::default();
+            r.observe(1, 1, [1, 0], last);
+            let original = r.finish(Some(online), Some(mode)).unwrap();
+            assert_eq!(original.result(), None);
+            let mut play = PlaybackRounds::default();
+            play.tick(1);
+            play.observe(1, 1, [1, 0], last);
+            play.tick(2);
+            assert!(
+                play.finish(2)
+                    .and_then(|r| r.playback(Some(&original)))
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
     fn versus_modes_keep_verified_rounds() {
         for (online, mode) in [
             (true, "GM_PLAYER_MATCH_ON_1V1"),
             (true, "GM_PLAYER_MATCH_ON_KOTH"),
+            (true, "GM_PRIVATE_MATCH_ON_KOTH"),
             (false, "GM_SINGLE_VERSUS_OFF"),
             (false, "GM_MULTI_VERSUS_OFF"),
         ] {

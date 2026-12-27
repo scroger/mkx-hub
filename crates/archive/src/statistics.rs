@@ -126,6 +126,8 @@ impl std::fmt::Debug for Match {
 #[derive(Debug)]
 pub struct PersonalResults {
     pub owner: SteamId,
+    /// Both sides, all variations and all dates, including matches without a recording.
+    pub alien_predator: usize,
     outcomes: std::collections::HashMap<i64, Outcome>,
 }
 
@@ -153,9 +155,26 @@ impl History {
     pub fn personal(&self) -> std::sync::Arc<PersonalResults> {
         self.personal
             .get_or_init(|| {
+                let mut alien_predator = 0;
+                let outcomes = self
+                    .matches
+                    .iter()
+                    .map(|m| {
+                        if let (Some(a), Some(b)) = (m.mine, m.theirs)
+                            && matches!(
+                                (a.fighter, b.fighter),
+                                ("alien", "predator") | ("predator", "alien")
+                            )
+                        {
+                            alien_predator += 1;
+                        }
+                        (m.id, m.result)
+                    })
+                    .collect();
                 std::sync::Arc::new(PersonalResults {
                     owner: self.owner,
-                    outcomes: self.matches.iter().map(|m| (m.id, m.result)).collect(),
+                    outcomes,
+                    alien_predator,
                 })
             })
             .clone()
@@ -250,7 +269,7 @@ impl History {
                 let m = &matches[i];
                 let pair = m
                     .opponent
-                    .filter(|&o| o != owner)
+                    .filter(|&o| o != owner && !mkx_record::match_data::is_room(m.mode.as_deref()))
                     .map(|o| [owner.get(), o.get()]);
                 (pair, m.frames.unwrap_or(0), m.mode.as_deref())
             },

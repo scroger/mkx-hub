@@ -86,10 +86,8 @@ jobs:
         run: |
           pre=""
           case "$VERSION" in *-*) pre="--prerelease" ;; esac
-          assets=("dist/MKX-Hub-v${VERSION}-Setup.exe" dist/SHA256SUMS)
-          if [[ "$VERSION" == 1.0.0-beta.3 ]]; then
-            assets+=("dist/MKX-Hub-v${VERSION}.zip" "dist/MKX-Hub-v${VERSION}-symbols.zip")
-          fi
+          name="dist/MKX-Hub-v$VERSION"
+          assets=("$name-Setup.exe" "$name.zip" "$name-symbols.zip" dist/SHA256SUMS)
           gh release create "v$VERSION" --draft $pre --verify-tag \
             --title "MKX Hub $VERSION" --notes-file notes.md \
             "${assets[@]}"

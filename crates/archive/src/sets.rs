@@ -6,6 +6,7 @@ use mkx_record::names;
 pub struct Sets {
     membership: Vec<Option<usize>>,
     groups: Vec<Set>,
+    viewer: Option<String>,
 }
 
 #[derive(Default, Debug)]
@@ -16,6 +17,28 @@ pub struct Set {
     pub wins: [usize; 2],
     pub missing: usize,
     pub fighters: [Vec<Fighter>; 2],
+    /// Present only for a personal King of the Hill or Survivor session. The left side
+    /// is always the viewer, regardless of controller slot.
+    pub hill: Option<Hill>,
+}
+
+pub use mkx_record::match_data::{KOTH, PRIVATE_KOTH};
+use mkx_record::match_data::{is_room, is_survivor};
+
+#[derive(Debug)]
+pub struct Hill {
+    pub survivor: bool,
+    pub owner: u64,
+    pub rivals: Vec<Rival>,
+}
+
+#[derive(Debug)]
+pub struct Rival {
+    pub id: u64,
+    pub latest: usize,
+    pub played: usize,
+    pub wins: [usize; 2],
+    last_position: usize,
 }
 
 #[derive(Debug)]
@@ -48,6 +71,7 @@ impl Filters<'_> {
     pub fn active(&self) -> bool {
         self.favorites
             || self.recorded
+            || self.kind != 0
             || self.outcome != 0
             || [
                 self.from,
@@ -103,13 +127,22 @@ impl Sets {
             games.clear();
             games.extend(group.iter().filter_map(|id| index.get(id).copied()));
             if games.len() == group.len() {
-                out.push(entries, &games);
+                out.push(entries, &games, None);
             }
         }
         out
     }
 
     pub fn build(entries: &[Entry]) -> Self {
+        Self::for_viewer(entries, "")
+    }
+
+    pub fn needs_viewer(&self, viewer: &str) -> bool {
+        self.viewer.as_deref().is_some_and(|id| id != viewer)
+    }
+
+    pub fn for_viewer(entries: &[Entry], viewer: &str) -> Self {
+        let owner = viewer.parse::<u64>().ok().filter(|_| viewer.len() == 17);
         let mut out = Self {
             membership: vec![None; entries.len()],
             ..Self::default()
@@ -117,19 +150,44 @@ impl Sets {
         let mut ids: Vec<_> = (0..entries.len()).rev().collect();
         let time = |i: usize| entries[i].meta.saved_unix;
         ids.sort_by_key(|&i| time(i));
+        let mut has_hill = false;
         Self::partitions(
             &ids,
             time,
             |i| {
                 let item = &entries[i];
-                (
-                    pair(item),
-                    item.meta.info.frames,
-                    item.match_data.as_ref().and_then(|d| d.mode()),
-                )
+                let mode = item.match_data.as_ref().and_then(|d| d.mode());
+                let players = pair(item);
+                let key = if is_room(mode) {
+                    has_hill = true;
+                    // Legacy files have no local receipt. For live matches
+                    // require the recorded participant, not just a visible ID.
+                    let eligible = item.origin != crate::MatchOrigin::Observed
+                        || item
+                            .hill_side
+                            .and_then(|i| item.meta.players.get(usize::from(i)))
+                            .and_then(|p| p.steam_id.as_deref())
+                            == Some(viewer);
+                    // Zero cannot be a valid Steam identity. No other mode
+                    // can join a session, even if its mode label is missing.
+                    players.and_then(|ids| {
+                        owner
+                            .filter(|id| eligible && ids.contains(id))
+                            .map(|id| [id, 0])
+                    })
+                } else {
+                    players
+                };
+                (key, item.meta.info.frames, mode)
             },
-            |games| out.push(entries, games),
+            |games| {
+                let hill = games.first().is_some_and(|&i| {
+                    is_room(entries[i].match_data.as_ref().and_then(|d| d.mode()))
+                });
+                out.push(entries, games, owner.filter(|_| hill))
+            },
         );
+        out.viewer = has_hill.then(|| viewer.to_owned());
         out
     }
 
@@ -138,7 +196,7 @@ impl Sets {
     pub(super) fn partitions<'a>(
         ids: &[usize],
         time: impl Fn(usize) -> i64,
-        details: impl Fn(usize) -> (Option<[u64; 2]>, u32, Option<&'a str>),
+        mut details: impl FnMut(usize) -> (Option<[u64; 2]>, u32, Option<&'a str>),
         mut emit: impl FnMut(&[usize]),
     ) {
         let mut start = 0;
@@ -168,20 +226,55 @@ impl Sets {
         emit(&ids[start..]);
     }
 
-    fn push(&mut self, entries: &[Entry], games: &[usize]) {
+    fn push(&mut self, entries: &[Entry], games: &[usize], owner: Option<u64>) {
         if games.len() < 2 {
             return;
         }
         let mut group = Set {
             games: games.to_vec(),
+            hill: owner.map(|owner| Hill {
+                survivor: is_survivor(entries[games[0]].match_data.as_ref().and_then(|d| d.mode())),
+                owner,
+                rivals: Vec::new(),
+            }),
             ..Set::default()
         };
         let p1 = &entries[games[0]].meta.players[0].steam_id;
-        for &i in games {
+        let mut rivals = std::collections::HashMap::<u64, usize>::new();
+        for (position, &i) in games.iter().enumerate() {
             self.membership[i] = Some(self.groups.len());
             let e = &entries[i];
-            let swap = usize::from(&e.meta.players[0].steam_id != p1);
             let outcome = e.match_data.as_ref().map_or(0, |m| m.outcome());
+            let swap = if let Some(hill) = &mut group.hill {
+                let ids = e.meta.players.each_ref().map(|p| {
+                    p.steam_id
+                        .as_deref()
+                        .and_then(|id| id.parse::<u64>().ok())
+                        .unwrap_or_default()
+                });
+                let me = usize::from(ids[0] != hill.owner);
+                let id = ids[1 - me];
+                let idx = *rivals.entry(id).or_insert_with(|| {
+                    hill.rivals.push(Rival {
+                        id,
+                        latest: i,
+                        played: 0,
+                        wins: [0; 2],
+                        last_position: position,
+                    });
+                    hill.rivals.len() - 1
+                });
+                let r = &mut hill.rivals[idx];
+                r.played += 1;
+                r.latest = i;
+                r.last_position = position;
+                if matches!(outcome, 1 | 2) {
+                    r.wins[(usize::from(outcome) - 1) ^ me] += 1;
+                }
+                me
+            } else {
+                usize::from(&e.meta.players[0].steam_id != p1)
+            };
             if matches!(outcome, 0 | 4) {
                 group.missing += 1;
             }
@@ -208,6 +301,10 @@ impl Sets {
         }
         for stats in &mut group.fighters {
             stats.sort_by_key(|f| std::cmp::Reverse(f.played));
+        }
+        if let Some(hill) = &mut group.hill {
+            hill.rivals
+                .sort_unstable_by_key(|r| std::cmp::Reverse((r.played, r.last_position)));
         }
         self.groups.push(group);
     }
@@ -251,19 +348,34 @@ impl Sets {
 
 impl Set {
     pub fn winner(&self) -> Option<usize> {
-        (self.missing == 0 && self.wins[0] != self.wins[1])
+        (self.hill.is_none() && self.missing == 0 && self.wins[0] != self.wins[1])
             .then_some(usize::from(self.wins[1] > self.wins[0]))
     }
     pub fn badge(&self, english: bool) -> String {
         if let Some(side) = self.winner() {
             return format!("FT{}", self.wins[side]);
         }
-        let n = self.games.len();
+        if let Some(hill) = &self.hill {
+            if hill.survivor {
+                return if english { "SURV" } else { "ПГ" }.into();
+            }
+            return if english { "KOTH" } else { "ЦГ" }.into();
+        }
         if self.missing == 0 {
             return if english { "Set" } else { "Сет" }.into();
         }
+        let count = self.match_count(english);
         if english {
-            return format!("Set ({n} matches)");
+            format!("Set ({count})")
+        } else {
+            format!("Сет ({count})")
+        }
+    }
+
+    pub fn match_count(&self, english: bool) -> String {
+        let n = self.games.len();
+        if english {
+            return format!("{n} matches");
         }
         let unit = match (n % 100, n % 10) {
             (11..=14, _) => "матчей",
@@ -271,7 +383,7 @@ impl Set {
             (_, 2..=4) => "матча",
             _ => "матчей",
         };
-        format!("Сет ({n} {unit})")
+        format!("{n} {unit}")
     }
 }
 
@@ -301,6 +413,7 @@ mod tests {
             recording: Recording::Available(format!("{i}.mkxr").into()),
             match_id: Some(i),
             origin: MatchOrigin::Observed,
+            hill_side: None,
             duplicates: vec![],
             aliases: vec![],
             match_data: Some(
@@ -326,6 +439,161 @@ mod tests {
         let g = incomplete.get(0).unwrap();
         assert_eq!(g.winner(), None);
         assert_eq!(g.scores, [Some([1, 0]), None]);
+    }
+
+    fn hill(i: i64, opponent: &str, flip: bool, result: u8) -> Entry {
+        let mut e = game(i, 1);
+        e.hill_side = Some(u8::from(flip));
+        e.meta.players[1].steam_id = Some(opponent.into());
+        if flip {
+            e.meta.players.swap(0, 1);
+        }
+        let mut bytes = vec![1, 2, 1, KOTH.len() as u8, result, 0, 1, 0, 255, 255, 0, 0];
+        bytes.extend_from_slice(KOTH.as_bytes());
+        e.match_data = Some(MatchData::parse(&bytes).unwrap());
+        e
+    }
+
+    #[test]
+    fn hill_keeps_the_last_two_players_in_the_same_room() {
+        let mut rows: Vec<_> = (0..28)
+            .map(|i| {
+                hill(
+                    i,
+                    if i < 17 && i % 2 == 0 { B } else { C },
+                    i % 2 != 0,
+                    if i == 3 { 0 } else { 1 },
+                )
+            })
+            .collect();
+        rows.reverse();
+        let sets = Sets::for_viewer(&rows, A);
+        let s = sets.get(0).unwrap();
+        assert_eq!(s.games.len(), 28);
+        assert_eq!(s.wins, [14, 13]);
+        assert_eq!(s.missing, 1);
+        assert_eq!(s.winner(), None);
+        assert_eq!(s.badge(false), "ЦГ");
+        assert_eq!(s.badge(true), "KOTH");
+        assert_eq!(s.match_count(false), "28 матчей");
+        let rivals = &s.hill.as_ref().unwrap().rivals;
+        assert_eq!(rivals.len(), 2);
+        assert_eq!(rivals[0].played, 19);
+        assert_eq!(rivals[0].wins, [5, 13]);
+        let r = sets.project(vec![1, 12, 22], true, true);
+        assert_eq!(r.rows.len(), 1);
+        assert_eq!(r.found(&sets, 0), 3);
+        assert_eq!(sets.project(vec![1, 12, 22], true, false).rows.len(), 3);
+        assert!(Sets::build(&rows).get(0).is_none());
+    }
+
+    #[test]
+    fn hill_checks_time_owner_and_mode_before_filtering() {
+        let mut a = hill(0, B, false, 1);
+        let mut b = hill(1, C, true, 2);
+        b.meta.saved_unix = a.meta.saved_unix + 60 + 899;
+        assert!(Sets::for_viewer(&[b.clone(), a.clone()], A).same(0, 1));
+        b.meta.saved_unix += 1;
+        assert!(!Sets::for_viewer(&[b, a.clone()], A).same(0, 1));
+        let long: Vec<_> = (0..135).map(|i| hill(i, C, true, 2)).collect();
+        assert_eq!(Sets::for_viewer(&long, A).get(0).unwrap().games.len(), 135);
+        a.meta.players[0].steam_id = Some(C.into());
+        assert!(!Sets::for_viewer(&[a, hill(1, B, true, 1)], A).same(0, 1));
+        assert!(!Sets::for_viewer(&[hill(0, B, false, 1), game(1, 1)], A).same(0, 1));
+    }
+
+    #[test]
+    fn private_hill_matches_use_both_filters_and_keep_the_room_boundary() {
+        let private = |i, other, swap| {
+            let mut item = hill(i, other, swap, 2);
+            let mut rounds = mkx_record::match_data::LiveRounds::default();
+            rounds.observe(1, 2, [0, 1], false);
+            rounds.observe(2, 2, [0, 2], true);
+            item.match_data = rounds.finish(Some(true), Some(PRIVATE_KOTH));
+            item
+        };
+        let rows = [
+            private(3, C, true),
+            private(2, B, false),
+            hill(1, B, false, 1),
+            hill(0, B, false, 2),
+        ];
+        let sets = Sets::for_viewer(&rows, A);
+        assert_eq!(sets.get(0).unwrap().wins, [1, 1]);
+        assert!(sets.get(0).unwrap().hill.is_some());
+        assert!(!sets.same(1, 2));
+        assert!(sets.same(2, 3));
+        let search = SearchIndex::build(&rows).unwrap();
+        let query = |kind| {
+            search
+                .select(&Filters {
+                    kind,
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        assert_eq!(query(1), [0, 1, 2, 3]);
+        assert_eq!(query(2), [0, 1, 2, 3]);
+        assert_eq!(query(4), [0, 1]);
+        assert!(query(3).is_empty());
+    }
+
+    #[test]
+    fn survivor_groups_only_its_own_mode_and_counts_confirmed_matches() {
+        use mkx_record::match_data::{LiveRounds, PRIVATE_SURVIVOR, SURVIVOR};
+        let battle = |i, mode, opponent, flip, finished| {
+            let mut item = hill(i, opponent, flip, 1);
+            let mut rounds = LiveRounds::default();
+            rounds.observe(1, 1, [1, 0], finished);
+            item.match_data = rounds.finish(Some(true), Some(mode));
+            item
+        };
+        let rows = [
+            battle(5, PRIVATE_SURVIVOR, B, true, true),
+            battle(4, PRIVATE_SURVIVOR, C, false, false),
+            battle(3, PRIVATE_SURVIVOR, B, false, true),
+            battle(2, SURVIVOR, B, false, true),
+            battle(1, SURVIVOR, B, false, true),
+            hill(0, B, false, 1),
+        ];
+        let sets = Sets::for_viewer(&rows, A);
+        let room = sets.get(0).unwrap();
+        assert_eq!(room.games, [2, 1, 0]);
+        assert_eq!(room.wins, [1, 1]);
+        assert_eq!(room.missing, 1);
+        assert_eq!(room.badge(false), "ПГ");
+        assert_eq!(sets.get(3).unwrap().badge(true), "SURV");
+        assert!(!sets.same(2, 3));
+        assert!(!sets.same(4, 5));
+        let search = SearchIndex::build(&rows).unwrap();
+        let find = |kind| {
+            search
+                .select(&Filters {
+                    kind,
+                    ..Default::default()
+                })
+                .unwrap()
+        };
+        assert_eq!(find(7), [0, 1, 2, 3, 4]);
+        assert_eq!(find(4), [0, 1, 2]);
+        assert_eq!(find(2), [5]);
+        assert_eq!(find(1), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn legacy_hill_files_still_follow_the_selected_participant() {
+        let mut rows = [hill(1, B, true, 2), hill(0, B, false, 1)];
+        rows[0].origin = MatchOrigin::Imported;
+        rows[1].origin = MatchOrigin::File;
+        for row in &mut rows {
+            row.hill_side = None;
+        }
+        assert_eq!(Sets::for_viewer(&rows, A).get(0).unwrap().wins, [2, 0]);
+        assert_eq!(Sets::for_viewer(&rows, B).get(0).unwrap().wins, [0, 2]);
+        assert!(!Sets::for_viewer(&rows, C).same(0, 1));
+        assert!(!Sets::build(&rows).same(0, 1));
+        rows[1].origin = MatchOrigin::Observed;
+        assert!(!Sets::for_viewer(&rows, A).same(0, 1));
     }
 
     #[test]
@@ -413,7 +681,7 @@ mod tests {
         ];
         v[1].match_data = None;
         let s = Sets::build(&v);
-        assert!(s.same(0, 1) && !s.same(1, 2) && s.same(2, 3));
+        assert!(!s.same(0, 1) && s.same(1, 2) && s.same(2, 3));
         v[1].match_data =
             Some(MatchData::parse(&[1, 1, 0, 0, 1, 0, 1, 0, 255, 255, 0, 0]).unwrap());
         assert!(Sets::build(&v).get(0).is_none());

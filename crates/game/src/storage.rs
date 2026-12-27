@@ -8,6 +8,25 @@ use windows_sys::Win32::{
     UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
 };
 
+/// Renaming a running Windows image on a redirected filesystem can remove
+/// its replacement on process exit. Never probe a UNC path by writing to it.
+pub fn local_drive(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    let root = [u16::from(letter), 58, 92, 0];
+    const REMOVABLE: u32 = 2;
+    const FIXED: u32 = 3;
+    // SAFETY: root is a NUL-terminated drive designator.
+    let drive = unsafe { GetDriveTypeW(root.as_ptr()) };
+    path.is_absolute() && matches!(drive, REMOVABLE | FIXED)
+}
+
 /// A test build can use a separate library without changing the user profile.
 pub fn data_root(program: &Path) -> io::Result<PathBuf> {
     if !program.is_absolute() {

@@ -90,6 +90,7 @@ fn wire_row(ui: &MainWindow, outcome: i32, id: u64, m: MatchItem) -> wire::Row {
     };
     let grouped = !m.badge.is_empty();
     wire::Row {
+        hill: m.hill,
         compact_date: format!("{day}\n{}", m.clock),
         playing: contains_key(&m.media, &ui.get_playing_key()),
         queued: contains_key(&m.media, &ui.get_pending_key()),
@@ -119,6 +120,7 @@ pub(super) fn page(ui: &MainWindow, st: &State, req: &Request) -> Page {
     let (account_avatar, account_label) = profile::account_header();
     let mut page = Page {
         grouped: !settings.flat_history,
+        mine_left: settings.mine_left,
         account_avatar,
         account_label,
         session: req.session,
@@ -148,11 +150,18 @@ pub(super) fn page(ui: &MainWindow, st: &State, req: &Request) -> Page {
         ..Default::default()
     };
     if req.expects_profile() {
+        let mut filtered = None;
         if q.preview_home || q.preview_sets || q.duel.is_some() {
             page.rows = if q.preview_home {
                 profile::latest(ui, st)
             } else {
-                profile::preview(st, q.preview_sets, q.duel.as_ref())
+                profile::preview(
+                    st,
+                    q.preview_sets,
+                    q.duel.as_ref(),
+                    &q.player,
+                    &mut filtered,
+                )
             }
             .into_iter()
             .map(|(key, item)| wire_row(ui, 0, key, item))
@@ -164,6 +173,24 @@ pub(super) fn page(ui: &MainWindow, st: &State, req: &Request) -> Page {
             &q.player,
             q.duel.as_ref(),
         )));
+        if q.preview_sets && q.hints == HintKind::Players {
+            page.hints = series::scope_hints(
+                st,
+                &profile::viewer(ui),
+                None,
+                false,
+                &q.player,
+                "",
+                q.hint_offset..q.hint_offset + wire::HINTS + 1,
+            );
+            page.more_hints = page.hints.len() > wire::HINTS;
+            page.hints.truncate(wire::HINTS);
+        }
+        if let Some(record) = filtered
+            && let Some(p) = page.profile.as_mut()
+        {
+            p.trend.sets = profile::set_metrics(record);
+        }
         return page;
     }
     let entries = st.entries.borrow();
@@ -211,7 +238,7 @@ pub(super) fn page(ui: &MainWindow, st: &State, req: &Request) -> Page {
         }
         return page;
     };
-    if q.hints != HintKind::None {
+    if q.hints != HintKind::None && q.group.is_none() {
         let fighter = q.hints == HintKind::Fighters;
         let text = if fighter { &q.fighter } else { &q.player };
         page.hints = history_hints(search, fighter, text, q.hint_offset, wire::HINTS + 1);
@@ -227,10 +254,16 @@ pub(super) fn page(ui: &MainWindow, st: &State, req: &Request) -> Page {
         favorites: q.favorites,
         recorded: q.recorded,
         viewer: viewer.as_str(),
+        kind: q.kind,
         outcome: q.outcome,
         perspective: q.perspective,
     };
-    let mut selected = match search.select(&filters) {
+    let selection = if matches!(q.segment, Some((_, mkx_ipc::profile::SETS))) {
+        search.select_opponent(&filters)
+    } else {
+        search.select(&filters)
+    };
+    let mut selected = match selection {
         Ok(v) => v,
         Err(e) => {
             page.error = e.into();
@@ -297,23 +330,55 @@ pub(super) fn page(ui: &MainWindow, st: &State, req: &Request) -> Page {
         && let Some(g) = sets.get(j)
         && results.found(sets, j) > 0
     {
+        if q.hints != HintKind::None && g.hill.is_some() {
+            let fighter = q.hints == HintKind::Fighters;
+            let (text, other) = if fighter {
+                (&q.hill_fighter, &q.hill_player)
+            } else {
+                (&q.hill_player, &q.hill_fighter)
+            };
+            page.hints = series::scope_hints(
+                st,
+                &viewer,
+                Some(g),
+                fighter,
+                text,
+                other,
+                q.hint_offset..q.hint_offset + wire::HINTS + 1,
+            );
+            page.more_hints = page.hints.len() > wire::HINTS;
+            page.hints.truncate(wire::HINTS);
+        }
+        let selection = g
+            .hill
+            .as_ref()
+            .and_then(|h| series::scope(st, &h.owner.to_string(), &q.hill_player, &q.hill_fighter));
         let items: Vec<_> = g
             .games
             .iter()
             .enumerate()
-            .filter(|&(_, &i)| q.all || results.hit(i))
+            .filter(|&(_, &i)| {
+                (q.all || results.hit(i)) && selection.as_ref().is_none_or(|ids| ids.contains(&i))
+            })
             .collect();
+        let hill = g.hill.as_ref().map(|h| wire::HillDetail {
+            score: series::hill_score(&entries, h.owner, items.iter().map(|(_, i)| **i)),
+        });
         page.total = items.len();
         page.anchor = anchor.and_then(|i| items.iter().position(|&(_, &k)| k == i));
         page.offset = offset(page.total, page.anchor);
+        let (header, reversed) = series::orient(
+            series::summary(&entries, sets, &results, g, &viewer),
+            settings.mine_left,
+        );
+        let mut fighters = g.fighters.each_ref();
+        if reversed {
+            fighters.swap(0, 1);
+        }
         page.detail = Some(wire::Detail {
-            header: wire_row(
-                ui,
-                q.outcome,
-                key(g.games[0]),
-                series::summary(&entries, sets, &results, g, &viewer),
-            ),
-            fighters: g.fighters.each_ref().map(|stats| {
+            hill,
+            header: wire_row(ui, q.outcome, key(g.games[0]), header),
+            fighters: fighters.map(|stats| {
                 stats
                     .iter()
                     .map(|f| wire::Standing {
@@ -332,10 +397,16 @@ pub(super) fn page(ui: &MainWindow, st: &State, req: &Request) -> Page {
             .map(|(n, &i)| {
                 let mut item = row(&entries[i], &viewer);
                 item.number = (n + 1) as i32;
-                item.found = results.filtered && results.hit(i);
-                item.running =
-                    g.scores[n].map_or_else(|| "—".into(), |[a, b]| format!("{a} : {b}").into());
-                wire_row(ui, q.outcome, key(i), item)
+                item.found = results.filtered
+                    && (g.hill.is_none() || results.found(sets, j) < g.games.len())
+                    && results.hit(i);
+                item.running = series::running(g, n, &item, reversed);
+                wire_row(
+                    ui,
+                    q.outcome,
+                    key(i),
+                    series::orient(item, settings.mine_left).0,
+                )
             })
             .collect();
     } else {
@@ -352,11 +423,15 @@ pub(super) fn page(ui: &MainWindow, st: &State, req: &Request) -> Page {
                     ui,
                     q.outcome,
                     key(first(i)),
-                    if !page.grouped {
-                        row(&entries[i], &viewer)
-                    } else {
-                        series::display(&entries, sets, &results, i, &viewer)
-                    },
+                    series::orient(
+                        if !page.grouped {
+                            row(&entries[i], &viewer)
+                        } else {
+                            series::display(&entries, sets, &results, i, &viewer)
+                        },
+                        settings.mine_left,
+                    )
+                    .0,
                 )
             })
             .collect();
@@ -412,6 +487,7 @@ pub(super) fn handle(ui: MainWindow, req: Request) {
         }
         Action::Cancel { .. } => ui.invoke_cancel_watch(),
         _ if busy => error = tr!("Лаунчер занят", "Launcher busy").into(),
+        Action::MineLeft(on) => ui.invoke_change_side(on),
         Action::Group(on) => ui.invoke_group_sets(on),
         Action::Smooth(on) => ui.invoke_set_smooth(on),
         Action::Recording(n) => ui.invoke_set_recording(n.into()),
@@ -521,6 +597,7 @@ fn file_edit_reply_does_not_cross_libraries_even_with_the_same_row_id() {
         match_id: Some(2),
         recording: mkx_archive::Recording::NotSaved,
         origin: mkx_archive::MatchOrigin::Observed,
+        hill_side: None,
         meta: Default::default(),
         match_data: None,
         aliases: vec![],

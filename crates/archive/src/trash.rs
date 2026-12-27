@@ -170,7 +170,9 @@ impl Restore {
 pub fn disconnected(home: &Path) -> Result<Vec<Entry>> {
     index::transact(home, false, |tx| {
         ensure(tx)?;
-        unavailable(tx, None)
+        let mut entries = unavailable(tx, None)?;
+        index::hill_sides(tx, entries.iter_mut())?;
+        Ok(entries)
     })
 }
 
@@ -229,6 +231,7 @@ pub(super) fn unavailable(
         entries.push(Entry {
             match_id: id,
             origin,
+            hill_side: None,
             game_len: row.get(1)?,
             meta: serde_json::from_slice(row.get_ref(2)?.as_blob()?)?,
             match_data: index::match_data(row.get(3)?)?,

@@ -1,4 +1,4 @@
-import { Button } from "controls.slint";
+import { Action, Button } from "controls.slint";
 import { Portrait } from "portrait.slint";
 import { Theme } from "theme.slint";
 import { ListView } from "std-widgets.slint";
@@ -16,6 +16,7 @@ export struct PlayerItem {
 }
 
 export struct MatchItem {
+    hill:bool,
     badge: string,
     running: string,
     number: int,
@@ -46,6 +47,9 @@ export global Locale {
     pure callback contains-key(string, string) -> bool;
     pure callback describe(MatchItem, int) -> string;
     in property <bool> english;
+    public pure function row-range(first:int, last:int, total:int) -> string {
+        return total <= 0 ? "" : (first + 1) + (min(last,total) > first + 1 ? "–" + min(last,total) : "") + " / " + total;
+    }
     public pure function day-label(day: string) -> string {
         return day == today ? text("Сегодня","Today") : day == yesterday ? text("Вчера","Yesterday") : day;
     }
@@ -69,7 +73,7 @@ export component PlayerCell inherits Rectangle {
     in property <length> size: Theme.portrait-size;
     property <length> indent: art.length > 0 ? size + Theme.column-gap : Theme.icon-size + Theme.tight-gap;
     in property <string> heading;
-    property <length> span: max(0px, self.width - self.indent);
+    out property <length> span: max(0px, self.width - self.indent);
     property <bool> stacked: !group && span < Theme.fighter-stack-threshold;
     property <color> ink: player.won ? Theme.gold : Theme.text;
     if root.heading != "": Cell {
@@ -84,8 +88,7 @@ export component PlayerCell inherits Rectangle {
         face := Portrait {
             x: root.left-side ? parent.width - root.size : 0px;
             width: root.player.extra > 0 ? root.size * 0.78 : root.size;
-            winner: root.group && root.player.won && self.has-image;
-            highlight: !root.group && root.player.won;
+            highlight: root.player.won;
             art: root.art;
             portrait: root.player.portrait;
             variation: root.player.variation;
@@ -96,11 +99,7 @@ export component PlayerCell inherits Rectangle {
             width: root.size * 0.68;
             art: root.art;
             portrait: root.player.extra;
-        }
-        if root.group && root.player.won && !face.has-image: Image {
-            x: root.left-side ? parent.width - self.width : 0px;
-            width: Theme.icon-size; height: self.width;
-            source: @image-url("crown.svg"); colorize: Theme.gold;
+            highlight: root.player.won;
         }
         nick := Cell {
             x: parent.start + (root.player.mine ? Theme.mine-slot : 0px);
@@ -188,11 +187,16 @@ export component Score inherits Rectangle {
     in property <bool> heading;
     in property <bool> in-set;
     if !root.heading && root.item.badge != "": Rectangle {
-        width: min(parent.width, badge.preferred-width + Theme.badge-padding);
+        property <length> emblem: root.item.hill ? Theme.icon-size + Theme.small-gap : 0px;
+        width: min(parent.width, badge.preferred-width + Theme.badge-padding + self.emblem);
         height: Theme.badge-height; y: parent.height/2 - (root.item.missing == "" ? Theme.badge-rise : Theme.badge-rise-missing);
         border-width: Theme.stroke; border-radius: Theme.panel-radius; border-color: Theme.panel-outline;
         background: Theme.selected-control;
-        badge := Cell { text: root.item.badge; color: Theme.accent; horizontal-alignment: center; font-size: !root.item.badge.starts-with("FT") ? Theme.badge-small-size : Theme.label-size; }
+        if root.item.hill: Image {
+            x:Theme.badge-padding/2;width:Theme.icon-size;height:self.width;
+            source:@image-url("crown.svg");colorize:Theme.gold;
+        }
+        badge := Cell { x:parent.emblem;width:parent.width - self.x;text: root.item.badge; color: Theme.accent; horizontal-alignment: center; font-size: !root.item.badge.starts-with("FT") ? Theme.badge-small-size : Theme.label-size; }
     }
     Cell {
         height: Theme.match-score-height; y: parent.height/2 - self.height/2 + (root.item.badge == "" ? 0px : root.item.missing != "" ? Theme.stroke : Theme.badge-score-offset);
@@ -200,7 +204,7 @@ export component Score inherits Rectangle {
         horizontal-alignment: center;
         font-size: root.heading || root.item.quitality ? Theme.body-size : Theme.score-size;
         font-weight: root.heading ? 400 : Theme.semibold;
-        color: root.heading ? Theme.metadata : root.item.quitality ? Theme.text : root.item.p1.score == "" ? Theme.metadata : root.item.badge != "" ? Theme.accent : Theme.text;
+        color: root.heading ? Theme.metadata : root.item.quitality ? Theme.text : root.item.p1.score == "" ? Theme.metadata : Theme.text;
     }
     if !root.heading && root.item.missing != "": Cell {
         y: parent.height/2 + Theme.missing-offset; height: Theme.fighter-height;
@@ -211,6 +215,9 @@ export component Score inherits Rectangle {
 
 // One geometry for headings and data. A long nickname cannot resize another column.
 export component MatchLine inherits Rectangle {
+    in property <bool> side-control;
+    in property <bool> mine-left;
+    callback change-side(bool);
     in property <[image]> art;
     in property <MatchItem> item;
     in property <bool> heading;
@@ -260,6 +267,28 @@ export component MatchLine inherits Rectangle {
         width: root.player-width;
         player: root.item.p1;
         heading: root.heading ? Locale.text("Игрок 1", "Player 1") : "";
+        visible:!root.heading || !root.side-control;
+    }
+    if root.heading && root.side-control: Action {
+        x:first.x; width:first.width; height:parent.height;
+        dialog-action:root.in-set; focus-gap:0px;
+        text:root.mine-left ? Locale.text("Я","Me") : Locale.text("Игрок 1","Player 1");
+        accessible-description:root.mine-left ? Locale.text("Вернуть стороны из игры","Restore original sides")
+            : Locale.text("Показывать меня слева","Show me on the left");
+        accessible-checkable:true;accessible-checked:root.mine-left;
+        activate=>{root.change-side(!root.mine-left);}
+        if root.mine-left: Image {
+            width:Theme.mine-marker;height:self.width;
+            x:caption.x - Theme.mine-offset;
+            source:@image-url("diamond.svg");colorize:caption.color;
+        }
+        caption := Cell {
+            text:parent.text;
+            width:min(self.preferred-width,first.span);
+            x:first.span - self.width;
+            color:parent.hovered || parent.has-focus ? Theme.accent : root.mine-left ? Theme.text : Theme.metadata;
+            horizontal-alignment:right;
+        }
     }
     score := Score {
         x: first.x + first.width + root.column-spacing;
@@ -273,14 +302,17 @@ export component MatchLine inherits Rectangle {
         x: score.x + score.width + root.column-spacing;
         width: root.player-width;
         player: root.item.p2;
-        heading: root.heading ? Locale.text("Игрок 2", "Player 2") : "";
+        heading: root.heading ? (root.mine-left ? Locale.text("Соперник","Opponent") : Locale.text("Игрок 2", "Player 2")) : "";
     }
     Cell {
         x: second.x + second.width + root.column-spacing;
         width: root.arena-span;
         y: root.heading || root.item.mode == "" || root.item.arena == "" ? (parent.height - self.height)/2 : Theme.stack-inset;
         height: Theme.nick-height;
-        text: root.heading ? Locale.text("Тип матча / Арена", "Match type / Arena") : root.item.mode == "" ? root.item.arena : root.item.mode;
+        text: root.heading ? (root.in-set && root.compact
+            ? Locale.text("Тип / Арена", "Type / Arena")
+            : Locale.text("Тип матча / Арена", "Match type / Arena"))
+            : root.item.mode == "" ? root.item.arena : root.item.mode;
     }
     if !root.heading && root.item.mode != "" && root.item.arena != "": Cell {
         x: second.x + second.width + root.column-spacing;
@@ -348,11 +380,14 @@ export component MatchRow inherits MatchLine {
     }
     if root.item.badge != "": Image {
         accessible-role: button;
-        accessible-label: Locale.text("Открыть сет","Open set") + " " + root.item.badge + " " + root.item.p1.nick + " " + root.item.p2.nick;
+        accessible-label: (root.item.hill
+            ? Locale.text("Открыть сессию","Open session") + " " + root.item.mode
+            : Locale.text("Открыть сет","Open set") + " " + root.item.badge)
+            + " " + root.item.p1.nick + " " + root.item.p2.nick;
         accessible-enabled: !Theme.dialog-active;
         accessible-action-default => { if !Theme.dialog-active {root.clicked();} }
         x: Theme.row-inset; width: Theme.icon-size; height: self.width;
-        source: @image-url("chevron-right.svg"); colorize: Theme.accent;
+        source: @image-url("chevron-right.svg"); colorize: Theme.text;
     }
     if root.item.status == "" && root.item.badge == "": ContextMenuArea {
         Menu {
@@ -378,8 +413,8 @@ export component MatchRow inherits MatchLine {
         clicked => {root.double-clicked();}
     }
     bin := TouchArea {
-        visible: root.item.badge == "";
-        enabled: self.visible && !root.busy && (root.available || root.item.restorable);
+        visible: root.item.badge == "" && (root.available || root.item.restorable);
+        enabled: self.visible && !root.busy;
         x: root.columns-width - 2*self.width;
         width: Theme.control-height; height: parent.height;
         accessible-role: button;
@@ -392,7 +427,7 @@ export component MatchRow inherits MatchLine {
             colorize: !bin.enabled ? Theme.disabled-text : bin.has-hover ? (root.available ? Theme.loss : Theme.accent) : Theme.secondary; }
     }
     launch := TouchArea {
-        visible: root.item.badge == "" || root.playing || root.queued;
+        visible: (root.item.badge == "" && (root.available || root.item.restorable)) || root.playing || root.queued;
         enabled: root.item.badge == "" && root.ready && root.available && !root.busy && !root.playing;
         x: root.columns-width - self.width;
         width: Theme.control-height; height: parent.height;
@@ -434,8 +469,17 @@ export component MatchRow inherits MatchLine {
 }
 
 export component MatchList inherits VerticalLayout {
+    in property <bool> side-control;
+    in property <bool> mine-left;
+    callback change-side(bool);
     in property <bool> headings:true;
-    in property <bool> show-range;
+    property <length> top:clamp(-archive.content-y,0px,max(0px,root.rows.length * Theme.row-height - archive.height));
+    // Publish after layout so footer measurements cannot feed back into the viewport.
+    out property <string> visible-range;
+    changed measured-range => {self.visible-range=self.measured-range;}
+    init => {self.visible-range=self.measured-range;}
+    property <string> measured-range: Locale.row-range(floor(self.top / Theme.row-height),
+        ceil((self.top + archive.height) / Theme.row-height), root.rows.length);
     in property <bool> enabled: true;
     in property <[MatchItem]> rows;
     in property <[image]> art;
@@ -458,20 +502,17 @@ export component MatchList inherits VerticalLayout {
     if root.headings: Rectangle {
         height: Theme.header-height;
         background: Theme.table-heading;
-        MatchLine { x: 0px; width: archive.visible-width; art: root.art; heading: true; }
-        if root.show-range: Text {
-            property <int> capacity:max(1,round((root.height - Theme.header-height)/Theme.row-height));
-            property <int> first:clamp(round(abs(archive.content-y)/Theme.row-height),0,max(0,root.rows.length - self.capacity));
-            visible:root.rows.length>self.capacity;
-            x:archive.visible-width - Theme.row-inset - self.width;
-            width:2*Theme.control-height;
-            horizontal-alignment:right;vertical-alignment:center;
-            font-size:Theme.label-size;color:Theme.secondary;
-            text:(self.first+1)+(self.capacity>1 ? "–"+(self.first+self.capacity) : "")+" / "+root.rows.length;
-        }
+        MatchLine { x: 0px; width: archive.visible-width; art: root.art; heading: true; side-control:root.side-control;mine-left:root.mine-left;change-side(on)=>{root.change-side(on);} }
     }
     callback favorite(int);
     callback remove(int);
+    public function focus-row(index:int) {
+        if !root.enabled || index<0 || index>=root.rows.length {return;}
+        root.select(index);
+        keys.focus();
+        // Re-selecting a result after scrolling must also reveal the same row.
+        archive.ensure-row-visible(index, ScrollBehavior.instant);
+    }
     public function enter() {
         keys.focus();
         if root.selected < 0 && root.rows.length > 0 {root.select(0);}
@@ -505,6 +546,11 @@ export component MatchList inherits VerticalLayout {
         archive := ListView {
         horizontal-scrollbar-policy: always-off;
         property <int> active: root.selected;
+        changed height => {
+            if keys.has-focus && self.active >= 0 && self.active < root.rows.length {
+                self.ensure-row-visible(self.active, ScrollBehavior.instant);
+            }
+        }
         changed active => { if self.active >= 0 {self.ensure-row-visible(self.active, ScrollBehavior.instant);} }
         for item[i] in root.rows: MatchRow {
             art: root.art;
@@ -526,13 +572,16 @@ export component MatchList inherits VerticalLayout {
         if root.rows.length == 0 && root.empty-text != "": VerticalLayout {
             alignment: center;
             spacing: Theme.gap;
+            init => {
+                if keys.has-focus && root.empty-action == "" { root.empty-library(); }
+            }
             Text {
                 text: root.empty-text;
                 wrap: word-wrap;
                 horizontal-alignment: center;
                 color: Theme.text;
             }
-            HorizontalLayout {
+            if root.empty-action != "": HorizontalLayout {
                 alignment: center;
                 Button {
                     enabled: root.can-recover;

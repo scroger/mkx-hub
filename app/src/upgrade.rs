@@ -52,7 +52,10 @@ pub(crate) enum Boot {
 }
 
 pub(crate) fn writable(root: &Path) -> bool {
-    root.is_absolute()
+    mkx_game::storage::local_drive(root)
+        && root
+            .canonicalize()
+            .is_ok_and(|p| mkx_game::storage::local_drive(&p))
         && !root
             .join("settings.json")
             .metadata()
@@ -213,6 +216,18 @@ mod tests {
     fn recovery_window() {
         mkx_locale::set_english(std::env::var("MKX_TEST_UPDATE_LANGUAGE").unwrap() == "en");
         show_recovery(Path::new(r"C:\Games\Игры\MKX-Hub\.mkx-backup-aB1234"));
+    }
+
+    #[test]
+    fn redirected_update_roots_are_not_candidates_for_in_place_replacement() {
+        for path in [
+            r"\\server\share\app",
+            r"\\wsl.localhost\Ubuntu\tmp",
+            r"\\?\UNC\server\share\app",
+            "relative",
+        ] {
+            assert!(!writable(Path::new(path)));
+        }
     }
 
     #[test]

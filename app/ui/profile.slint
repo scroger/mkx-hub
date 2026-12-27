@@ -2,7 +2,7 @@ import { BackgroundBlend } from "background.slint";
 import { ListView } from "std-widgets.slint";
 import { Theme } from "../../crates/ui/theme.slint";
 import { Portrait } from "../../crates/ui/portrait.slint";
-import { Suggestion, SearchField, SuggestionList, SearchPanel } from "../../crates/ui/search.slint";
+import { FilterReset, Suggestion, SearchField, SuggestionList, SearchPanel } from "../../crates/ui/search.slint";
 import { Locale } from "../../crates/ui/matches.slint";
 import { Action, Button, MenuItem, LineEdit, ComboBox } from "../../crates/ui/controls.slint";
 
@@ -11,7 +11,7 @@ export struct ProfileRecent {
     date:string, label:string, score:string, result:int, opponent:string, long:bool, before:int,
     mine:ProfileFighter, theirs:ProfileFighter, mode:string
 }
-export struct ProfileScore { played:string, wins:string, losses:string, rate:string, rate-base:string }
+export struct ProfileScore { played:string, wins:string, losses:string, rate:string, rate-caption:string,rate-compact:string }
 export struct ProfileMode { name:string, score:ProfileScore, rank:string, best:string, updated:string }
 export struct ProfileInsight {steam-id:string,title:string,name:string,first:int,second:int,score:ProfileScore}
 export struct AccountChoice { name:string, status:string, selected:bool }
@@ -35,14 +35,13 @@ component Metric inherits Rectangle {
     in property <string> number;
     in property <color> ink: Theme.text;
     in property <bool> first;
-    in property <bool> covered;
     horizontal-stretch:1;
     property <length> inset:first ? 0px : Theme.stat-inset;
-    if !root.first && !root.covered: Rectangle {
+    if !root.first: Rectangle {
         x:0px;width:Theme.stroke;height:min(root.height - Theme.tight-gap,Theme.stat-divider-height);
         y:(root.height - self.height)/2;background:Theme.stat-divider;
     }
-    if !root.covered: VerticalLayout {
+    VerticalLayout {
         x:root.inset; width:parent.width - root.inset - Theme.stat-end-gap; height:parent.height;
         alignment:center;
         Label {text:root.title; font-size:root.width<Theme.stat-title-narrow ? Theme.label-size : Theme.caption-size;}
@@ -56,22 +55,16 @@ component Metric inherits Rectangle {
 
 export component Summary inherits Rectangle {
     in property <ProfileScore> score;
-    in property <length> popup-left;
-    in property <length> popup-width;
-    pure function covered(index:int) -> bool {
-        let span=(root.width - Theme.summary-span) / 4;
-        let left=Theme.stat-inset + index*span;
-        return root.popup-width>0px && root.popup-left<left+span && root.popup-left+root.popup-width>left;
-    }
     background: @linear-gradient(105deg,Theme.overview-tint,Theme.panel);
     border-color: Theme.border; border-width: Theme.stroke;
     VerticalLayout {
+        x:0px;y:0px;width:root.width;height:root.height;
         padding-left: Theme.stat-inset; padding-right: Theme.stat-inset;
         HorizontalLayout {
-            Metric {first:true; width: (root.width - Theme.summary-span) / 4; title: Locale.text("Матчи","Matches"); covered: root.covered(0); number: root.score.played; }
-            Metric { width: (root.width - Theme.summary-span) / 4; title: Locale.text("Победы","Wins"); covered: root.covered(1); number: root.score.wins; ink: Theme.stat-win; }
-            Metric { width: (root.width - Theme.summary-span) / 4; title: Locale.text("Поражения","Losses"); covered: root.covered(2); number: root.score.losses; ink: Theme.stat-loss; }
-            Metric { width: (root.width - Theme.summary-span) / 4; title: root.score.rate-base=="" ? Locale.text("Процент побед","Win rate") : Locale.text("% побед (","Win rate (")+root.score.wins+Locale.text(" из "," of ")+root.score.rate-base+")"; covered: root.covered(3); number: root.score.rate; ink: Theme.stat-rate; }
+            Metric {first:true; width: (root.width - Theme.summary-span) / 4; title: Locale.text("Матчи","Matches"); number: root.score.played; }
+            Metric { width: (root.width - Theme.summary-span) / 4; title: Locale.text("Победы","Wins"); number: root.score.wins; ink: Theme.stat-win; }
+            Metric { width: (root.width - Theme.summary-span) / 4; title: Locale.text("Поражения","Losses"); number: root.score.losses; ink: Theme.stat-loss; }
+            Metric { width: (root.width - Theme.summary-span) / 4; title: root.score.rate-caption=="" ? Locale.text("Процент побед","Win rate") : root.score.rate-caption; number: root.score.rate; ink: Theme.stat-rate; }
         }
     }
 }
@@ -93,17 +86,25 @@ component Line inherits HorizontalLayout {
 }
 
 component ProfileLink inherits Action {
+    out property <length> text-width: caption.preferred-width;
     in property <bool> trailing;
     in property <bool> highlighted;
     accessible-role:button;
     Rectangle {
         x:0px;y:0px;width:root.width;height:root.height;
-        background:root.hovered || root.has-focus ? Theme.control-hover : transparent;
-        Label {
+        background:!root.trailing && (root.hovered || root.has-focus) ? Theme.control-hover : transparent;
+        caption := Label {
             x:0px;width:parent.width;
             text:root.text; font-size:Theme.body-size;
-            color:!root.enabled ? Theme.disabled-text : root.hovered || root.has-focus || root.highlighted ? Theme.stat-rate : Theme.secondary;
+            color:!root.enabled ? Theme.disabled-text : root.trailing && (root.hovered || root.has-focus) ? Theme.accent
+                : root.hovered || root.has-focus || root.highlighted ? Theme.stat-rate : Theme.secondary;
             horizontal-alignment:root.trailing ? right : center;
+        }
+        if root.trailing && (root.hovered || root.has-focus): Rectangle {
+            width:min(parent.width,caption.preferred-width);height:Theme.stroke;
+            x:parent.width - self.width;
+            y:(parent.height + caption.preferred-height)/2;
+            background:caption.color;
         }
     }
 }
@@ -230,7 +231,6 @@ export component ProfileNav inherits VerticalLayout {
     in property <bool> compact;
     in-out property <bool> editing;
     in property <int> account;
-    in property <bool> lifetime;
     changed account=>{root.editing=false;root.start=root.series.start;root.end=root.series.end;}
     property <string> start:series.start;
     property <string> end:series.end;
@@ -242,8 +242,7 @@ export component ProfileNav inherits VerticalLayout {
             width:i==0 ? Theme.launcher-tab-width : Theme.mkx-tab-width;text:t;selected:root.online==(i==1);clicked=>{root.choose(i==1 ? 6 : 0);}
         }
         Rectangle {horizontal-stretch:1;}
-        if root.lifetime: Label {width:Theme.profile-selector-width;text:Locale.text("Всё время","All time");horizontal-alignment:right;}
-        if !root.lifetime && !root.online: ComboBox {
+        if !root.online: ComboBox {
             width:Theme.profile-selector-width;option-label:Locale.text("Период","Period");model:Periods.labels;current-index:root.editing ? 6 : root.series.preset;
             selected(v)=>{root.editing=self.current-index==6;if root.editing {root.start=root.series.start;root.end=root.series.end;}else{root.period(self.current-index,"","");}}
         }
@@ -396,9 +395,13 @@ export component ProfileHome inherits TouchArea {
     vertical-stretch:1;
     property <bool> active: data.position>0;
     property <bool> small: self.top-height < Theme.home-panel + Theme.column-gap;
-    out property <int> count: min(data.recent.length,3);
-    out property <int> visible-rows:min(count,self.height>=Theme.home-three-rows ? 3 : self.height>=Theme.home-two-rows ? 2 : 1);
-    out property <length> top-height:self.height - (count>0 ? Theme.home-results-heading + visible-rows * Theme.row-height : 0px);
+    in property <string> row-range;
+    in property <int> available;
+    out property <int> count: data.recent.length;
+    out property <int> visible-rows:min(count,self.height>=Theme.home-three-rows + Theme.header-height
+        ? 3 + floor((self.height - Theme.home-three-rows - Theme.header-height) / Theme.row-height)
+        : self.height>=Theme.home-two-rows + Theme.header-height ? 2 : 1);
+    out property <length> top-height:self.height - (count>0 ? Theme.home-results-heading + Theme.header-height + visible-rows * Theme.row-height : 0px);
     out property <length> left-width: active ? self.width * 0.505 : 0px;
     property <int> pointed:-1;
     property <int> focused:-1;
@@ -432,7 +435,11 @@ export component ProfileHome inherits TouchArea {
                 Metric {first:true; title:Locale.text("Матчи","Matches"); number:root.data.local.played; }
                 Metric { title:Locale.text("Победы","Wins"); number:root.data.local.wins; ink:Theme.stat-win; }
                 Metric { title:Locale.text("Поражения","Losses"); number:root.data.local.losses; ink:Theme.stat-loss; }
-                Metric { title:self.width<Theme.stat-title-narrow ? Locale.text("% побед","Win rate") : Locale.text("Процент побед","Win rate"); number:root.data.local.rate; ink:Theme.stat-rate; }
+                Metric {
+                    width:root.data.local.rate-compact!="" ? max(parent.width/4,Theme.stat-title-narrow - Theme.gap) : parent.width/4;
+                    title:root.data.local.rate-compact!="" ? root.data.local.rate-compact : self.width<Theme.stat-title-narrow ? Locale.text("% побед","Win rate") : Locale.text("Процент побед","Win rate");
+                    number:root.data.local.rate; ink:Theme.stat-rate;
+                }
             }
             if root.count>0: VerticalLayout {
                 spacing:root.small ? Theme.hint-gap : Theme.small-gap;
@@ -466,6 +473,8 @@ export component ProfileHome inherits TouchArea {
                             : i*(scores.narrow + scores.gap) + m.before*(self.broad - scores.narrow);
                         y:scores.two-rows && i>=5 ? self.height + Theme.hint-gap : 0px;
                         item:m;
+                        enabled:i<root.available;
+                        accessible-description:Locale.text("Выделить матч в таблице ниже","Focus this match in the table below");
                         changed hovered=>{if self.hovered {root.pointed=i;} else if root.pointed==i {root.pointed=-1;}}
                         changed has-focus=>{if self.has-focus {root.focused=i;} else if root.focused==i {root.focused=-1;}}
                         activate=>{root.recent(i);}
@@ -504,9 +513,10 @@ export component ProfileHome inherits TouchArea {
     }
     @children
     if root.count>0: HorizontalLayout {
-        x:0px; width:root.width; y:root.top-height + Theme.tight-gap; height:Theme.control-height;
-        Label {text:Locale.text("Последние матчи","Latest matches");font-size:Theme.recent-title-size;color:Theme.text;font-weight:Theme.semibold;}
-        ProfileLink {width:Theme.recent-archive;trailing:true;highlighted:true;text:Locale.text("История матчей ›","Match History ›");activate=>{root.archive();}}
+        x:0px; width:root.width; y:root.top-height + Theme.tight-gap; height:Theme.control-height;spacing:Theme.gap;
+        Label {text:Locale.text("Последние матчи","Latest matches");font-size:Theme.recent-title-size;color:Theme.text;font-weight:Theme.semibold;horizontal-stretch:1;}
+        Label {text:root.row-range;color:Theme.secondary;}
+        ProfileLink {width:min(Theme.recent-archive,self.text-width);trailing:true;highlighted:true;text:Locale.text("История матчей ›","Match History ›");activate=>{root.archive();}}
     }
 }
 
@@ -536,31 +546,116 @@ component StatButton inherits Action {
     }
 }
 
-// MatchList handles scrolling and every row action. Bound its viewport to
-// whole rows on profile pages, including when a shorter window is restored.
-component ProfileMatches inherits Rectangle {
-    vertical-stretch:1;
-    VerticalLayout {
-        x:0px;y:0px;width:parent.width;
-        height:Theme.header-height + max(1, floor((parent.height - Theme.header-height) / Theme.row-height)) * Theme.row-height;
-        @children
+export component PanelToggle inherits Button {
+    in property <bool> filters;
+    in property <bool> can-summarize:true;
+    in property <bool> modal;
+    callback change(bool);
+    width:Theme.history-toggle;
+    dialog-action:root.modal;
+    text:root.filters ? Locale.text("Сводка","Summary") : Locale.text("Фильтры","Filters");
+    accessible-description:root.filters ? Locale.text("Показать сводку","Show summary") : Locale.text("Показать фильтры","Show filters");
+    enabled:!root.filters || root.can-summarize;
+    clicked=>{ root.change(!root.filters); }
+}
+
+export global ScopePopup {
+    in-out property <bool> showing;
+}
+export component ScopeSearch inherits Rectangle {
+    in-out property <string> value;
+    in-out property <string> player-key;
+    in property <bool> fighter;
+    in property <[image]> art;
+    in property <length> room;
+    callback lookup(string)->[Suggestion];
+    callback search();
+    property <[Suggestion]> choices;
+    property <bool> active;
+    changed active=>{ScopePopup.showing=root.active && root.choices.length>0;}
+    changed choices=>{ScopePopup.showing=root.active && root.choices.length>0;}
+    height:Theme.control-height;
+    horizontal-stretch:1;
+    public function clear() {
+        root.active=false;
+        root.player-key="";
+        root.value="";
+        entry.reset-cursor();
+    }
+    function select(i:int){
+        if i<0 || i>=root.choices.length {return;}
+        if !root.fighter {root.player-key=root.choices[i].key;}
+        root.value=root.fighter ? root.choices[i].names : root.choices[i].latest;
+        root.active=false;root.search();
+    }
+    entry := SearchField {
+        // The native editor owns the clear icon. Its bounds stay fixed while typing.
+        x:0px;y:0px;width:root.width;height:root.height;
+        text <=> root.value;
+        placeholder-text:root.fighter ? Locale.text("Персонаж или вариация","Character or variation") : Locale.text("Ник или SteamID соперника","Opponent’s name or Steam ID");
+        count:root.choices.length;showing:root.active;
+        request(edited)=>{
+            if edited {root.player-key="";}
+            root.choices=root.lookup(root.value);
+            root.active=true;
+            if edited {root.search();}
+        }
+        dismiss=>{root.active=false;}
+        choose(i)=>{root.select(i);}
+    }
+    if root.active && root.choices.length>0: SuggestionList {
+        y:root.height + Theme.hint-gap; width:root.width;art:root.art;
+        available-height:root.room;hints:root.choices;active-hint:entry.cursor-index;
+        choose(i)=>{root.select(i);}
     }
 }
 
 export component SetsPage inherits VerticalLayout {
+    in property <string> row-range;
     in property <bool> compact;
     in property <ProfileTrend> series;
     callback drill();
     property <bool> available:root.series.sets.length==6 && root.series.sets[0].available && !root.series.loading;
-    property <bool> extras:root.available && (root.series.sets[4].value!="0" || root.series.sets[5].value!="0");
-    spacing:root.compact ? Theme.small-gap : Theme.profile-gap;
-    if root.available: Rectangle {
+    in-out property <string> player;
+    in-out property <string> player-key;
+    in property <[ProfileMetric]> filtered;
+    in property <[image]> art;
+    callback lookup(string)->[Suggestion];
+    callback search();
+    property <bool> filters;
+    property <[ProfileMetric]> values:root.filtered.length==6 ? root.filtered : root.series.sets;
+    property <bool> results:root.available && root.values[0].available;
+    property <bool> extras:root.results && (root.values[4].value!="0" || root.values[5].value!="0");
+    spacing:root.compact ? Theme.tight-gap : Theme.profile-gap;
+    if root.available: HorizontalLayout {
+        height:Theme.control-height;spacing:Theme.gap;
+        Label {horizontal-stretch:1;text:root.filters || root.player=="" ? Locale.text("Сеты за выбранный период","Sets in this period") : root.player;}
+        PanelToggle {filters:root.filters;change(v)=>{root.filters=v;}}
+    }
+    if root.available && root.filters: Rectangle {
+        height:root.compact ? Theme.matchup-summary-small : Theme.overview-strip;
+        z:2;background:Theme.panel;border-width:Theme.stroke;border-color:Theme.border;
+        opponent := ScopeSearch {
+            x:Theme.stat-inset;width:reset.x - Theme.stat-inset - self.x;
+            y:(parent.height - self.height)/2;
+            value <=> root.player;player-key <=> root.player-key;room:root.height - 2*Theme.overview-strip;art:root.art;
+            lookup(s)=>{return root.lookup(s);}
+            search=>{root.search();}
+        }
+        reset := FilterReset {
+            x:parent.width - Theme.stat-inset - self.width;
+            y:opponent.y;
+            enabled:root.player!="" || root.player-key!="";
+            clicked=>{opponent.clear();root.search();}
+        }
+    }
+    if root.available && !root.filters: Rectangle {
         height:root.compact ? Theme.matchup-summary-small : Theme.overview-strip;
         background:@linear-gradient(105deg,Theme.overview-tint,Theme.panel);
         border-width:Theme.stroke;border-color:Theme.border;
         HorizontalLayout {
             padding-left:Theme.stat-inset;padding-right:Theme.stat-inset;
-            for m[i] in root.series.sets: Metric {
+            for m[i] in root.values: Metric {
                 visible:i<4 || root.extras;
                 first:i==0;width:self.visible ? (root.width - Theme.summary-span)/(root.extras ? 6 : 4) : 0px;
                 title:m.title;number:m.value;
@@ -575,11 +670,13 @@ export component SetsPage inherits VerticalLayout {
             text:root.series.loading ? Locale.text("Считаем результаты…","Loading results…") : root.series.sets.length==0 ? root.series.note
                 : Locale.text("За выбранный период сетов нет.","No sets in this period.");
         }
-        ProfileMatches {visible:root.available;@children}
+        if root.available && !root.results: Label {text:Locale.text("Нет сетов с этим соперником","No sets with this opponent");horizontal-alignment:center;}
+        @children
     }
-    if root.available: HorizontalLayout {
+    if root.results: HorizontalLayout {
         height:Theme.control-height;spacing:Theme.gap;
-        Label {text:Locale.text("До 10 последних сетов","Up to 10 recent sets");}
+        Label {horizontal-stretch:1;text:Locale.text("До 10 последних сетов","Up to 10 recent sets");}
+        Label {text:root.row-range;}
         Button {width:Theme.profile-selector-width;primary:true;text:Locale.text("Показать все сеты","Show all sets");clicked=>{root.drill();}}
     }
 }
@@ -791,9 +888,8 @@ export component RosterPage inherits Rectangle {
     in-out property <string> search;
     property <bool> people: table.source==5;
     property <bool> local: table.source==0 || root.people;
-    property <bool> usage: table.source==4;
     property <bool> busy: local && series.loading;
-    property <int> capacity:root.table.against || (!root.local && !root.usage) ? 5 : 6;
+    property <int> capacity:root.table.against || !root.local ? 5 : 6;
     property <int> visible-rows:clamp(floor(body.height/(Theme.control-height + Theme.small-gap)),1,root.capacity);
     property <length> stride:min(Theme.stats-row,body.height/root.visible-rows);
     property <bool> hints-open: root.people && root.suggesting && root.table.hints.length>0;
@@ -802,16 +898,15 @@ export component RosterPage inherits Rectangle {
     pure function hint-covers(left:length,top:length) -> bool {
         return root.hints-open && left<Theme.player-popup && top<root.hint-bottom;
     }
-    property <length> cell: root.width * (usage ? 0.19 : people ? 0.148 : local ? 0.132 : 0.15);
+    property <length> cell: root.width * (people ? 0.148 : local ? 0.132 : 0.15);
     property <length> action-width: local ? Theme.stats-actions : 0px;
-    property <length> name-width: root.width - root.action-width - root.cell * (usage ? 3 : 4);
+    property <length> name-width: root.width - root.action-width - root.cell * 4;
     vertical-stretch:1;
     function reset-cursor(){
         root.last=-1;
         root.cursor=-1;
         results.content-y=0px;
     }
-    function source(i:int) { root.reset-cursor(); root.change(0,i); }
     function pick(i:int) {
         root.suggesting=false;
         root.reset-cursor();
@@ -852,11 +947,10 @@ export component RosterPage inherits Rectangle {
     VerticalLayout {
         x:0px; y:0px; width:root.width; height:root.height;
         spacing:root.height<Theme.profile-compact ? Theme.tight-gap : Theme.column-gap;
-        if (root.local && !root.people) || root.usage: HorizontalLayout {
+        if root.local && !root.people: HorizontalLayout {
             height:Theme.control-height;spacing:Theme.gap;
             if root.table.against: Button {text:Locale.text("‹ Соперники","‹ Opponents");clicked=>{root.back();}}
-            Label {text:root.usage ? root.table.note : Locale.text("Выберите персонажа, чтобы увидеть его вариации","Select a fighter to see variations");}
-            if !root.table.against: Button {width:Theme.stats-usage;text:root.usage ? Locale.text("К вариациям","Back to variations") : Locale.text("Кем я играю чаще всего","Most played fighters");clicked=>{root.source(root.usage ? 0 : 4);}}
+            Label {text:Locale.text("Выберите персонажа, чтобы увидеть его вариации","Select a fighter to see variations");}
         }
         if root.people: HorizontalLayout {
             height:Theme.control-height; spacing:Theme.gap;
@@ -864,7 +958,7 @@ export component RosterPage inherits Rectangle {
                 width:Theme.stats-search;
                 rival := SearchField {
                 width:parent.width;height:parent.height;text <=> root.search;
-                placeholder-text:Locale.text("Ник или Steam ID","Name or Steam ID");
+                placeholder-text:Locale.text("Ник или SteamID соперника","Opponent’s name or Steam ID");
                 showing:root.suggesting;count:root.table.hints.length;has-results:root.table.total>0;
                 changed cursor-index=>{root.current-hint=self.cursor-index;}
                 dismiss=>{root.suggesting=false;}
@@ -895,14 +989,14 @@ export component RosterPage inherits Rectangle {
             Label {text:root.table.note; font-size:Theme.body-size; color:Theme.text;}
             Button {width:Theme.stats-show-all; text:Locale.text("Все матчи ›","All matches ›"); enabled:!root.busy;clicked=>{root.last=0;root.drill(0);}}
         }
-        if !root.local && !root.usage: Label {
+        if !root.local: Label {
             height:Theme.summary-title-height;
             text:Locale.text("Игра считает матчи по бойцам отдельно. Их сумма может отличаться от общего итога.","MKX tracks each fighter separately. Their match counts may not add up to your total.");
         }
         Rectangle {
             height:Theme.control-height; background:Theme.table-title;
             Label { x:Theme.outer-gap; width:root.name-width - Theme.outer-gap; text:root.people ? Locale.text("Соперник","Opponent") : root.table.against ? Locale.text("Мой персонаж","My fighter") : Locale.text("Персонаж","Fighter"); }
-            if !root.usage: Rectangle {
+            Rectangle {
                 x:root.name-width; width:4 * root.cell;
                 for title[i] in [Locale.text("Матчи","Matches"),Locale.text("Победы","Wins"),Locale.text("Поражения","Losses"),Locale.text("% побед","Win rate")]: ProfileLink {
                     x:i * root.cell + Theme.tight-gap/2; width:root.cell - Theme.tight-gap;
@@ -911,12 +1005,6 @@ export component RosterPage inherits Rectangle {
                     text:title + (root.table.column==i ? (root.table.ascending ? " ↑" : " ↓") : " ↕");
                     highlighted:root.table.column==i;
                     activate=>{root.reset-cursor();root.change(1,i);}
-                }
-            }
-            if root.usage: Rectangle {
-                x:root.name-width; width:3 * root.cell;
-                for title[i] in [Locale.text("Лаунчер","Launcher"),"MKX",Locale.text("Максимум","Maximum")]: Label {
-                    x:i * root.cell; width:root.cell; horizontal-alignment:center; text:title;
                 }
             }
         }
@@ -951,7 +1039,7 @@ export component RosterPage inherits Rectangle {
                 property <length> inset: self.child ? Theme.stats-indent : root.local ? Theme.stats-expander : Theme.outer-gap;
                 height:root.stride;
                 width:results.visible-width;
-                property <bool> highlighted:(root.usage && root.highlight>0 && m.portrait==root.highlight) || (body.has-focus && root.cursor==i);
+                property <bool> highlighted:(!root.local && root.highlight>0 && m.portrait==root.highlight) || (body.has-focus && root.cursor==i);
                 background:self.highlighted ? Theme.row-selected : target.hovered ? Theme.control-hover : mod(i,2)==0 ? Theme.table-dark : Theme.panel;
                 if self.highlighted: Rectangle {x:0px;y:0px;width:Theme.plot-stroke;height:parent.height;background:Theme.stat-rate;}
                 Rectangle {height:Theme.stroke;y:parent.height - Theme.stroke;background:Theme.table-line;}
@@ -969,9 +1057,8 @@ export component RosterPage inherits Rectangle {
                     activate=>{body.focus();root.select-row(i);}
                     if self.enabled && !root.people && !parent.child: Label { x:0px; width:Theme.stats-expander; text:root.table.expanded==m.key ? "−" : "+"; horizontal-alignment:center; color:Theme.text; font-size:Theme.body-size; }
                 }
-                if root.usage: Label {x:0px;width:Theme.stats-rank;text:""+(i+1);horizontal-alignment:center;}
                 face := ProfilePortrait {
-                    visible:!root.people; x:root.usage ? Theme.stats-rank : parent.inset; height:min(Theme.portrait-size,parent.height - (parent.height<Theme.control-height ? 4*Theme.stroke : Theme.tight-gap)); art:root.art;
+                    visible:!root.people; x:parent.inset; height:min(Theme.portrait-size,parent.height - (parent.height<Theme.control-height ? 4*Theme.stroke : Theme.tight-gap)); art:root.art;
                     icon:m.portrait; variation:parent.child ? m.variation : 0;
                 }
                 VerticalLayout {
@@ -990,9 +1077,9 @@ export component RosterPage inherits Rectangle {
                     if m.steam-id!="": Label {text:m.steam-id; color:Theme.accent; font-size:Theme.caption-size;}
                 }
                 for v[j] in m.values: Label {
-                    x:root.name-width + j * root.cell; width:root.cell; visible:(!root.usage || j<3) && !root.hint-covers(self.x,parent.row-top);
+                    x:root.name-width + j * root.cell; width:root.cell; visible:!root.hint-covers(self.x,parent.row-top);
                     text:v; horizontal-alignment:center; font-size:Theme.body-size;
-                    color:root.usage ? (j==2 ? Theme.stat-rate : Theme.secondary) : j==1 ? Theme.stat-win : j==2 ? Theme.stat-loss : j==3 ? Theme.stat-rate : Theme.text;
+                    color:j==1 ? Theme.stat-win : j==2 ? Theme.stat-loss : j==3 ? Theme.stat-rate : Theme.text;
                 }
                 if root.local: Action {
                     accessible-role:button;
@@ -1031,6 +1118,7 @@ export struct DuelPair { mine:ProfileFighter, theirs:ProfileFighter, score:Profi
 export struct MatrixCell { rate:string,record:string,tone:int }
 export struct MatrixData {open:bool,start:int,total:int,rows:[ProfileFighter],columns:[ProfileFighter],cells:[MatrixCell]}
 export struct DuelData {
+    picked:bool,
     steam-id:string, grid:MatrixData, nested:bool, detail:bool,
     labels:[ProfileFighter], field:int, search:string, total:int,
     choices:[Suggestion], pairs:[DuelPair], score:ProfileScore, available:bool, note:string
@@ -1061,37 +1149,53 @@ component PickAction inherits Action {
 }
 
 export component DuelPage inherits Rectangle {
+    in property <string> row-range;
     in property <DuelData> data;
     in property <ProfileTrend> series;
     in property <[image]> art;
     callback back();
     callback change(int,string);
     callback drill();
-    property <bool> compact:root.height<Theme.overview-compact;
+    in property <bool> compact;
     property <[string]> titles:[Locale.text("Мой персонаж","My fighter"),Locale.text("Персонаж соперника","Opponent’s fighter"),Locale.text("Соперник","Opponent")];
     property <bool> picking:data.field>0;
-    property <length> pad:compact ? Theme.tight-gap : Theme.profile-inset;
-    property <length> field-width:(root.width - 4 * root.pad)/3;
+    property <length> pad:Theme.stat-inset;
+    property <length> pad-y:compact ? Theme.tight-gap : root.pad;
+    property <length> field-width:(root.width - 5 * root.pad - Theme.filter-reset-width)/3;
     property <length> popup-width: root.data.total==0 ? root.field-width
         : min(root.width - 2 * root.pad, root.data.field==3 ? Theme.player-popup : Theme.fighter-popup);
     property <length> popup-left:min(root.field-x,root.width - root.pad - root.popup-width);
-    property <length> field-y:root.pad + Theme.matchup-title + Theme.tight-gap;
+    property <bool> filters;
+    property <bool> showing-filters:filters || !data.picked || picking;
+    property <length> block: max(Theme.control-height + 2*root.pad-y,root.compact ? Theme.matchup-summary-small : Theme.overview-strip);
+    property <length> field-y:Theme.control-height + (root.compact ? Theme.tight-gap : Theme.profile-gap) + (root.block - Theme.control-height)/2;
     property <length> field-x:root.pad + (root.field-width + root.pad) * (root.data.field - 1);
-    property <[string]> hints:[Locale.text("Мой персонаж или вариация","My fighter or variation"),Locale.text("Персонаж или вариация соперника","Opponent’s fighter or variation"),Locale.text("Ник или Steam ID","Name or Steam ID")];
+    property <[string]> hints:[
+        Locale.text(root.width < Theme.compact-list ? "Мой боец или вариация" : "Мой персонаж или вариация","My fighter or variation"),
+        Locale.text(root.width < Theme.compact-list ? "Боец или вариация соперника" : "Персонаж или вариация соперника","Opponent’s fighter or variation"),
+        Locale.text("Ник или SteamID соперника","Opponent’s name or Steam ID")
+    ];
     vertical-stretch:1;
     VerticalLayout {
         x:0px; y:0px; width:root.width; height:root.height; spacing:root.compact ? Theme.tight-gap : Theme.profile-gap;
-        Rectangle {
-            height:root.field-y + Theme.control-height + root.pad;
+        HorizontalLayout {
+            height:Theme.control-height;
+            Label {horizontal-stretch:1;text:Locale.text("Поиск матчапа","Find a matchup");color:Theme.text;font-weight:Theme.semibold;font-size:Theme.body-size;}
+            PanelToggle {
+                filters:root.showing-filters;can-summarize:root.data.picked;
+                change(v)=>{root.filters=v;if root.picking {root.change(11,"");}}
+            }
+        }
+        if root.showing-filters: Rectangle {
+            height:root.block;
             background:Theme.panel;border-width:Theme.stroke;border-color:Theme.border;
-            Label {x:root.pad;y:root.pad;width:parent.width - 2*root.pad;height:Theme.matchup-title;text:Locale.text("Поиск матчапа","Find a matchup");color:Theme.text;font-weight:Theme.semibold;font-size:Theme.body-size;}
             for f[i] in root.data.labels: Rectangle {
-                x:root.pad + i*(root.field-width + root.pad); y:root.pad;
-                width:root.field-width; height:parent.height - 2*root.pad;
+                x:root.pad + i*(root.field-width + root.pad); y:root.pad-y;
+                width:root.field-width; height:parent.height - 2*root.pad-y;
                 PickAction {
                     property <bool> editing:root.data.field==i+1;
                     changed editing=>{if !self.editing && root.data.field==0 {self.focus();}}
-                    x:0px;y:root.field-y - root.pad;
+                    x:0px;y:(parent.height - Theme.control-height)/2;
                     width:parent.width;height:Theme.control-height;
                     face:i<2 && f.name!=""; art:root.art; fighter:f;
                     enabled:!root.series.loading;
@@ -1101,14 +1205,20 @@ export component DuelPage inherits Rectangle {
                     activate=>{root.change(i+1,"");}
                 }
                 if f.name!="": ProfileLink {
-                    x:parent.width - self.width; y:root.field-y - root.pad;
+                    x:parent.width - self.width; y:(parent.height - Theme.control-height)/2;
                     width:Theme.matchup-clear; height:Theme.control-height;
                     text:"×"; accessible-label:Locale.text("Очистить","Clear")+" / "+root.titles[i];activate=>{root.change(i+4,"");}
                 }
             }
+            FilterReset {
+                x:parent.width - root.pad - self.width;
+                y:(parent.height - self.height)/2;
+                enabled:!root.series.loading && (root.data.picked || root.data.search!="");
+                clicked=>{root.filters=true;root.change(10,"");}
+            }
         }
-        Rectangle {
-            height:root.compact ? Theme.matchup-summary-small : Theme.overview-strip;
+        if !root.showing-filters: Rectangle {
+            height:root.block;
             background:@linear-gradient(105deg,Theme.overview-tint,Theme.panel);
             border-width:Theme.stroke;border-color:Theme.border;
             if root.series.loading || (!root.data.available && !root.picking): Label {
@@ -1116,16 +1226,22 @@ export component DuelPage inherits Rectangle {
             }
             if (root.data.available || root.picking) && !root.series.loading: Summary {
                 score:root.data.score;
-                popup-left:root.popup-left;
-                popup-width:root.picking ? root.popup-width : 0px;
             }
         }
-        ProfileMatches {@children}
-        HorizontalLayout {
+        Rectangle {
+            vertical-stretch:1;
+            if !root.data.picked || !root.data.available: Label {
+                text:!root.data.picked ? Locale.text("Сначала выберите бойца, вариацию или соперника","Choose a character, variation or opponent first") : root.data.note;
+                horizontal-alignment:center;
+            }
+            @children
+        }
+        if root.data.picked || root.data.nested: HorizontalLayout {
             height:Theme.control-height; spacing:Theme.gap;
             if root.data.nested: Button {width:Theme.matrix-back;text:Locale.text("‹ Назад","‹ Back");clicked=>{root.back();}}
-            Label {text:root.data.available ? Locale.text("До 10 последних матчей","Up to 10 recent matches") : "";}
-            Button {width:Theme.profile-selector-width;primary:true;text:Locale.text("Показать все матчи","Show all matches");enabled:root.data.available && !root.series.loading && !root.picking;clicked=>{root.drill();}}
+            Label {horizontal-stretch:1;text:root.data.picked && root.data.available ? Locale.text("До 10 последних матчей","Up to 10 recent matches") : "";}
+            Label {text:root.data.picked && root.data.available ? root.row-range : "";}
+            if root.data.picked: Button {width:Theme.profile-selector-width;primary:true;text:Locale.text("Показать все матчи","Show all matches");enabled:root.data.available && !root.series.loading && !root.picking;clicked=>{root.drill();}}
         }
     }
     if root.picking: Rectangle {

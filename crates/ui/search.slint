@@ -1,10 +1,18 @@
 import { Portrait } from "portrait.slint";
 import { Theme } from "theme.slint";
-import { LineEdit } from "controls.slint";
-import { SelectionMark } from "matches.slint";
+import { Button, LineEdit } from "controls.slint";
+import { Locale, SelectionMark } from "matches.slint";
 import { ListView } from "std-widgets.slint";
 
+export component FilterReset inherits Button {
+    width: Theme.filter-reset-width;
+    height: Theme.control-height;
+    text: Locale.text("Сбросить", "Reset");
+    accessible-label: Locale.text("Сбросить фильтры", "Reset filters");
+}
+
 export struct Suggestion {
+    latest: string,
     portrait: int,
     variation: int,
     names: string,

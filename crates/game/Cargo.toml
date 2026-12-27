@@ -42,10 +42,9 @@ tempfile = "3"
 ab_glyph = { version = "0.2.33", optional = true }
 
 [features]
-replay-hud = ["dep:windows", "dep:ab_glyph"]
+replay-hud = ["dep:ab_glyph", "windows/Win32_Graphics_Direct3D11", "windows/Win32_Graphics_Dxgi_Common", "windows/Win32_Graphics_Direct3D", "windows/Win32_Graphics_Direct3D_Fxc"]
 in-game-overlay = ["replay-hud", "dep:imgui"]
 
 [target.'cfg(windows)'.dependencies.windows]
-optional = true
 version = "0.62"
-features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D_Fxc"]
+features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell"]

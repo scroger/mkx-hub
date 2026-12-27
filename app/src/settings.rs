@@ -68,6 +68,11 @@ pub(crate) struct Settings {
     pub(crate) recording: Recording,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) flat_history: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) mine_left: bool,
+    /// Optional per-user consent for the exact desktop copy, ASI and game binding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) game_start: Vec<u8>,
     #[serde(default, skip_serializing_if = "mkx_update::Preferences::is_default")]
     pub(crate) updates: mkx_update::Preferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -7,7 +7,7 @@ export { BackdropStage, BackdropArea } from "background.slint";
 import { Theme } from "../../crates/ui/theme.slint";
 import { AboutPage, AboutLayout } from "about.slint";
 export { AboutLayout } from "about.slint";
-import { ProfileNav, Summary, GameStats, ProfilePage, ProfileData, ProfileHome, AccountButton, ProfileScore, TrendPage, SetsPage, ProfileTrend, RosterPage, FighterTable, DuelPage, DuelData, MatrixPage } from "profile.slint";
+import { ScopePopup, PanelToggle, ProfileMetric, ProfileNav, Summary, GameStats, ProfilePage, ProfileData, ProfileHome, AccountButton, ProfileScore, TrendPage, SetsPage, ProfileTrend, RosterPage, FighterTable, DuelPage, DuelData, MatrixPage } from "profile.slint";
 export { AccountChoice, ProfileInsight, FighterLine, FighterTable, ProfileTrend, ProfileMetric, ProfileData, ProfileRecent, ProfileFighter, ProfileScore, ProfileMode } from "profile.slint";
 import { ComboBox, CheckBox, Button, MenuItem, Switch } from "../../crates/ui/controls.slint";
 import { Setting, SettingsGroup, SettingButton } from "../../crates/ui/settings.slint";
@@ -17,7 +17,7 @@ import { DateField, Calendar, MonthPage } from "../../crates/ui/calendar.slint";
 export { MonthPage } from "../../crates/ui/calendar.slint";
 import { DismissButton, Notice, NoticeKind } from "../../crates/ui/notice.slint";
 export { NoticeKind } from "../../crates/ui/notice.slint";
-import { SearchField, SuggestionList, Suggestion, SearchPopup } from "../../crates/ui/search.slint";
+import { FilterReset, SearchField, SuggestionList, Suggestion, SearchPopup } from "../../crates/ui/search.slint";
 export { Suggestion } from "../../crates/ui/search.slint";
 import { MatchFooter, MatchList, MatchCard, MatchItem, Locale } from "../../crates/ui/matches.slint";
 export { PlayerItem, MatchItem, Locale } from "../../crates/ui/matches.slint";
@@ -155,7 +155,7 @@ component FloatingNotice inherits Rectangle {
     @children
 }
 
-struct ArchiveFilters {player:string, fighter:string, key:string, from-date:string, until-date:string, outcome:int, perspective:int, favorites:bool, recorded:bool}
+struct ArchiveFilters {kind:int, player:string, player-key:string, fighter:string, key:string, from-date:string, until-date:string, outcome:int, perspective:int, favorites:bool, recorded:bool}
 
 export component MainWindow inherits Window {
     title: "MKX Hub";
@@ -184,7 +184,7 @@ export component MainWindow inherits Window {
     out property <bool> can-play-game: root.game-found && !root.game-running && !root.game-starting && root.can-open && !root.switching;
     in property <string> archive-status: "";
     in property <ProfileScore> archive-score;
-    in-out property <bool> history-summary;
+    in-out property <bool> history-summary:true;
     callback sync-history-score();
     in property <NoticeAction> notice-action;
     in property <string> notice-link;
@@ -211,6 +211,7 @@ export component MainWindow inherits Window {
     property <string> copy-error: Locale.text("Не удалось скопировать ссылку. Попробуйте ещё раз.", "Could not copy the link. Try again.");
     property <string> copy-success: Locale.text("Ссылка скопирована. Вставьте её в браузер.", "Link copied. Paste it into your browser.");
     property <string> report-copy-status;
+    property <bool> showing-zip;
     changed report-error => { root.report-copy-status = ""; }
     changed report-link => { root.report-copy-status = ""; }
     // A contextual alert expires with its source. Closing it never alters that source.
@@ -237,9 +238,23 @@ export component MainWindow inherits Window {
     in property <int> set-len;
     in property <bool> set-all;
     in property <MatchItem> set-head;
+    in property <ProfileScore> hill-score;
+    in-out property <string> hill-player;
+    in-out property <string> hill-player-key;
+    out property <string> hill-player-query:hill-player-key=="" ? hill-player : hill-player-key;
+    in-out property <string> hill-fighter;
+    in-out property <string> set-player;
+    in-out property <string> set-player-key;
+    out property <string> set-player-query:set-player-key=="" ? set-player : set-player-key;
+    in property <[ProfileMetric]> set-metrics;
+    callback scope-hints(bool,bool,string)->[Suggestion];
+    in-out property <bool> hill-filters;
+    callback hill-search();
     in property <[MatchItem]> set-items;
     in property <[SetStat]> left-stats;
     in property <[SetStat]> right-stats;
+    in-out property <bool> mine-left;
+    callback change-side(bool);
     callback group-sets(bool);
     callback open-set(int);
     callback set-toggle();
@@ -287,7 +302,7 @@ export component MainWindow inherits Window {
                     : root.watch-phase == WatchPhase.cancelling ? Locale.text("Отменяем запуск повтора…", "Cancelling replay launch…")
                     : Locale.text("Просмотр начнётся, когда игра загрузится.", "Playback will begin when the game finishes loading.");
     property <string> alert-text: root.alert == Alert.settings ? root.settings-warning
-        : root.alert == Alert.report ? root.report-title
+        : root.alert == Alert.report ? root.report-title + (root.report-time == "" ? "" : "\n" + root.report-time)
         : root.alert == Alert.watch ? root.watch-message
         : root.alert == Alert.progress ? (root.importing ? root.recent-hint : root.opening ? Locale.text("Проверяем запись…", "Checking replay…") : Locale.text("Сохраняем запись…", "Saving recording…"))
         : root.alert == Alert.filter ? root.filter-error
@@ -391,7 +406,15 @@ export component MainWindow inherits Window {
     in property <bool> about-color-ready;
     in property <image> about-sky;
     property <bool> about-pending;
-    property <bool> about-ready: !root.game-found || root.about-failed || root.about-sky.width > 0;
+    in property <bool> prefer-versus;
+    in property <bool> about-versus;
+    // A late personal draw can upgrade a cached scene before the next visit.
+    // Never replace a visible general scene when a delayed profile arrives.
+    out property <bool> requested-versus: root.prefer-versus &&
+        (root.section != Section.about || root.about-sky.width == 0 || root.about-versus);
+    property <bool> scene-changed: root.requested-versus != root.about-versus;
+    property <bool> about-ready: !root.game-found ||
+        (!root.scene-changed && (root.about-failed || root.about-sky.width > 0));
     changed about-ready => {
         if root.about-ready && root.about-pending {
             root.about-pending = false;
@@ -403,10 +426,10 @@ export component MainWindow inherits Window {
     out property <int> sky-height: round(Theme.about-scene-height / 1phx);
     Timer {
         interval: root.about-pending ? Theme.first-frame : root.about-sky.width > 0 ? Theme.highlight-time : Theme.page-time;
-        running: root.game-found && !root.about-loading && !root.about-failed
+        running: root.game-found && !root.about-loading && (!root.about-failed || root.scene-changed)
             && root.sky-width > 0 && root.sky-height > 0
-            && (root.section == Section.about || root.about-pending || (root.window-active && root.about-sky.width == 0 && root.home-ready))
-            && (root.sky-width != root.about-width || root.sky-height != root.about-height
+            && (root.section == Section.about || root.about-pending || (root.window-active && (root.about-sky.width == 0 || root.scene-changed) && root.home-ready))
+            && (root.scene-changed || root.sky-width != root.about-width || root.sky-height != root.about-height
                 || (root.living-color && root.animations && !root.about-color-ready));
         triggered => { root.load-about(root.sky-width, root.sky-height); }
     }
@@ -471,16 +494,20 @@ export component MainWindow inherits Window {
     in-out property <int> selected: -1;
     in-out property <string> from-date;
     in-out property <string> until-date;
+    in-out property <int> match-kind;
+    property <[string]> kind-choices: [Locale.text("Все типы", "All types"), Locale.text("Все онлайн", "All online"), Locale.text("Царь горы", "King of the Hill"), Locale.text("Онлайн 1 на 1", "Online 1v1"), Locale.text("Приватные","Private"), Locale.text("Локальные", "Local"),Locale.text("Без типа", "Unknown type"),Locale.text("Последний герой","Survivor")];
     in-out property <int> outcome;
     in-out property <int> perspective;
     in property <string> filter-error;
     property <bool> extra-filters;
-    property <bool> has-extra: root.from-date != "" || root.until-date != "" || root.outcome != 0;
+    property <bool> has-extra: root.match-kind != 0 || root.from-date != "" || root.until-date != "" || root.outcome != 0;
     property <[string]> result-choices: [Locale.text("Все результаты", "All results"), Locale.text("Победа", "Win"), Locale.text("Поражение", "Loss"), Locale.text("Ничья", "Draw"), Locale.text("Матч прерван", "Interrupted"), Locale.text("Итог неизвестен", "Unknown result")];
     property <[string]> perspective-choices: [Locale.text("Мой профиль", "My profile"), Locale.text("Игрок 1", "Player 1"), Locale.text("Игрок 2", "Player 2"), Locale.text("Игрок из поиска", "Player from search")];
     property <bool> relative-result: root.outcome == 1 || root.outcome == 2;
     property <string> result-label: (root.relative-result ? root.perspective-choices[root.perspective] + " · " : "") + root.result-choices[root.outcome];
     in-out property <string> player-filter: "";
+    in-out property <string> player-key;
+    out property <string> player-query:player-key=="" ? player-filter : player-key;
     in property <[Suggestion]> hints;
     in-out property <bool> suggesting;
     in-out property <bool> fighter-hints;
@@ -490,12 +517,13 @@ export component MainWindow inherits Window {
     property <bool> picking-duel: root.section==Section.profile && root.profile-tab==3 && root.duel.field!=0;
     outside-search := FocusScope {
         width:0px; height:0px;
-        enabled:root.suggesting || root.rival-suggesting || root.picking-duel;
+        enabled:ScopePopup.showing || root.suggesting || root.rival-suggesting || root.picking-duel;
     }
     public function search-press(px: length, py: length) {
         if !outside-search.enabled { return; }
-        if SearchPopup.contains(px,py,root.picking-duel || root.rival-suggesting || root.hints.length>0) { return; }
+        if SearchPopup.contains(px,py,ScopePopup.showing || root.picking-duel || root.rival-suggesting || root.hints.length>0) { return; }
         outside-search.focus();
+        ScopePopup.showing=false;
         root.suggesting=false;
         root.rival-suggesting=false;
         if root.picking-duel { root.duel-change(11,""); }
@@ -512,7 +540,8 @@ export component MainWindow inherits Window {
             root.fighter-key = root.hints[index].key;
             root.fighter-filter = root.hints[index].names;
         } else {
-            root.player-filter = root.hints[index].key;
+            root.player-key=root.hints[index].key;
+            root.player-filter=root.hints[index].latest;
         }
         root.filters-changed();
     }
@@ -551,7 +580,7 @@ export component MainWindow inherits Window {
     in property <bool> smooth;
     in property <bool> local-dump;
     in property <bool> updates-readonly;
-    property <string> temporary-update-hint: Locale.text("Нет прав на запись. Выбор действует до перезапуска.", "No write access. Your choice applies until restart.");
+    property <string> temporary-update-hint: Locale.text("Для автообновления нужна доступная для записи папка на локальном диске. Выбор действует до перезапуска.", "Automatic updates require a writable local folder. Your choice applies until restart.");
     in property <bool> updates-confirmed;
     property <bool> reading-notes;
     pure callback release-notes(bool) -> string;
@@ -641,24 +670,25 @@ export component MainWindow inherits Window {
         interval:Theme.first-frame;
         triggered=>{root.preview-active=false;root.recent-match(-1);root.refresh-profile-rows();}
     }
-    property <int> usage-portrait;
+    property <int> featured-portrait;
     function featured-fighter(i:int) {
         if i >= root.profile-data.featured.length || root.trend.loading { return; }
         root.navigate(Section.profile);
-        root.choose-profile-tab(1);
         let key = root.profile-data.featured[i];
         if key == 0 {
-            root.usage-portrait=root.profile-data.top[i].portrait;
-            root.roster-change(0,4);
+            root.profile-mode=0;
+            root.choose-profile-tab(6);
+            root.featured-portrait=root.profile-data.top[i].portrait;
         }
         else {
+            root.choose-profile-tab(1);
             if root.trend.preset!=0 {root.select-period(0,"","");}
             root.roster-last = 0 - key;
             root.roster-change(2,key);
         }
     }
     function choose-profile-tab(tab:int) {
-        root.usage-portrait=0;
+        root.featured-portrait=0;
         root.roster-cursor=-1;root.rival-suggesting=false;
         root.entering=root.animations;root.preview-at=-1;
         root.duel-open=false;root.duel-change(98,"");
@@ -735,7 +765,7 @@ export component MainWindow inherits Window {
         root.about-pending = target == Section.about && !root.about-ready;
         if root.about-pending { return; }
         if root.recent-caption != "" { root.recent-match(-1); }
-        root.history-summary = false;
+        root.history-summary = true;
         root.suggesting = false;
         root.section = target;
         if target == Section.settings { root.refresh-binding(); }
@@ -770,6 +800,10 @@ export component MainWindow inherits Window {
     in property <bool> startup-moved;
     in property <string> startup-hint;
     callback toggle-startup(bool);
+    callback toggle-game-start(bool);
+    in property <bool> start-with-game;
+    in property <bool> start-needs-review;
+    in property <bool> start-checking;
     in-out property <bool> offer-association;
     in property <bool> associated;
     in property <bool> association-available;
@@ -801,10 +835,12 @@ export component MainWindow inherits Window {
     out property <bool> watching: root.watch-phase != WatchPhase.idle;
     callback cancel-watch();
     callback open-file();
+    callback import-folder();
+    in property <bool> folder-import;
     in property <bool> opening;
     in property <int> drag-count;
     out property <bool> can-open: !root.preparing && !root.set-open && !root.reading-notes && !root.reviewing && !root.watching && !root.mod-dialog && root.preview-title == "" && root.edit-file == ""
-        && root.new-folder == "" && !root.saving && !root.opening;
+        && root.new-folder == "" && !root.saving && !root.opening && !root.importing;
     in property <string> viewer;
     callback next-request();
     changed can-open => { if root.can-open { root.next-request(); } }
@@ -819,9 +855,9 @@ export component MainWindow inherits Window {
     property <ArchiveFilters> saved-filters;
     property <ArchiveFilters> ordinary;
     property <bool> ordinary-extra;
-    function snapshot()->ArchiveFilters { return {player:root.player-filter, fighter:root.fighter-filter, key:root.fighter-key, from-date:root.from-date, until-date:root.until-date, outcome:root.outcome, perspective:root.perspective, favorites:root.favorites-only, recorded:root.recorded-only}; }
+    function snapshot()->ArchiveFilters { return {kind:root.match-kind, player:root.player-filter, player-key:root.player-key, fighter:root.fighter-filter, key:root.fighter-key, from-date:root.from-date, until-date:root.until-date, outcome:root.outcome, perspective:root.perspective, favorites:root.favorites-only, recorded:root.recorded-only}; }
     function apply-filters(f:ArchiveFilters) {
-        root.player-filter = f.player; root.fighter-filter = f.fighter;
+        root.match-kind = f.kind; root.player-filter = f.player; root.player-key=f.player-key; root.fighter-filter = f.fighter;
         root.fighter-key = f.key; root.from-date = f.from-date;
         root.until-date = f.until-date; root.outcome = f.outcome;
         root.perspective = f.perspective; root.favorites-only = f.favorites; root.recorded-only = f.recorded;
@@ -839,9 +875,9 @@ export component MainWindow inherits Window {
     }
     function reset-fields() {
         root.from-date = ""; root.until-date = "";
-        root.outcome = 0; root.perspective = 0;
+        root.match-kind = 0; root.outcome = 0; root.perspective = 0;
         root.suggesting = false;
-        root.player-filter = ""; root.fighter-filter = ""; root.fighter-key = "";
+        root.player-filter = ""; root.player-key=""; root.fighter-filter = ""; root.fighter-key = "";
         root.favorites-only = false; root.recorded-only = false;
     }
     function clear-filters() {
@@ -900,6 +936,9 @@ export component MainWindow inherits Window {
     in property <string> report-version;
     in property <string> report-name;
     in property <string> report-text;
+    in property <string> report-time;
+    in property <int> report-job;
+    in property <bool> report-busy;
     in property <string> report-error;
     in property <bool> report-pending;
     in property <bool> report-game-exit;
@@ -936,7 +975,8 @@ export component MainWindow inherits Window {
     out property <bool> needs-recent: (root.section == Section.archive && root.rows.length == 0 && !root.favorites-only && !root.recorded-only && !root.has-extra && root.player-filter == "" && root.fighter-filter == "")
         || (root.section == Section.settings && root.settings-tab == 2);
     changed needs-recent => { if root.needs-recent { root.check-recent(); } }
-    property <string> recent-hint: root.importing ? Locale.text("Импортируем записи из Steam…", "Importing Steam recordings…")
+    property <string> recent-hint: root.importing && root.folder-import ? Locale.text("Импортируем записи из папки…", "Importing recordings from the folder…")
+        : root.importing ? Locale.text("Импортируем записи из Steam…", "Importing Steam recordings…")
         : root.probing ? Locale.text("Проверяем записи в Steam…", "Checking Steam recordings…")
         : root.recent-count < 0 ? Locale.text("Не удалось проверить записи Steam.", "Could not check Steam recordings.")
         : root.recent-count > 0 ? Locale.text("Новых записей в Steam: ", "New recordings in Steam: ") + root.recent-count + "."
@@ -970,7 +1010,6 @@ export component MainWindow inherits Window {
             else if root.date-editor {root.date-editor=false;}
             else if root.duel-open && root.duel.field!=0 {root.duel-change(11,"");}
             else if root.duel-open {root.close-duel();}
-            else if root.profile-tab==1 && root.roster.source==4 {root.roster-change(0,0);}
             else if root.profile-tab!=0 {root.choose-profile-tab(0);}
             else {root.navigate(Section.game);}
         }
@@ -1025,6 +1064,11 @@ export component MainWindow inherits Window {
             leaving: root.leaving-dialog;
             if root.presented == DialogKind.series: SetWindow {
                 art: root.art; head: root.set-head; items: root.set-items;
+                mine-left:root.mine-left;change-side(on)=>{root.change-side(on);}
+                hill-filters <=> root.hill-filters;hill-score:root.hill-score;
+                player <=> root.hill-player;player-key <=> root.hill-player-key;fighter <=> root.hill-fighter;
+                lookup(f,s)=>{return root.scope-hints(true,f,s);}
+                search=>{root.hill-search();}
                 left-stats: root.left-stats; right-stats: root.right-stats;
                 start: root.set-start; at: root.set-at; count: root.set-len; all: root.set-all;
                 layer <=> root.set-layer;
@@ -1273,7 +1317,11 @@ export component MainWindow inherits Window {
                 VerticalBox {
                     padding: Theme.dialog-padding;
                     spacing: Theme.gap;
-                    Text { text: Locale.text("ПОСЛЕДНИЙ ОТЧЁТ", "LATEST REPORT"); color: Theme.gold; font-size: Theme.label-size; letter-spacing: Theme.label-spacing; }
+                    HorizontalBox {
+                        padding: 0;
+                        Text { text: Locale.text("ПОСЛЕДНИЙ ОТЧЁТ", "LATEST REPORT"); color: Theme.gold; font-size: Theme.label-size; letter-spacing: Theme.label-spacing; }
+                        Text { text: root.report-time; horizontal-alignment: right; color: Theme.secondary; font-size: Theme.label-size; }
+                    }
                     Text { text: root.report-startup ? Locale.text("Запуск игры", "Game startup") : root.report-title; color: Theme.text; font-weight: Theme.semibold; }
                     if root.recording-problem == "ArchiveWrite" || root.recording-problem == "ScoreWrite": Text {
                         text: Locale.text("Проверьте свободное место и доступ к папке записей.", "Check available disk space and access to the recordings folder.");
@@ -1314,7 +1362,7 @@ export component MainWindow inherits Window {
                         font-size: Theme.caption-size; color: Theme.secondary; wrap: word-wrap;
                     }
                     if root.report-error != "" || root.report-zip != "": Text {
-                        text: root.report-copy-status != "" ? root.report-copy-status
+                        text: root.report-copy-status != "" ? root.report-copy-status + "\n" + Locale.text("Файл в папке logs — ", "File in logs — ") + root.report-zip
                             : root.report-error != "" ? root.report-error
                             : Locale.text("ZIP готов. ", "ZIP ready. ") + root.report-zip;
                         color: root.report-copy-status == root.copy-success || (root.report-copy-status == "" && root.report-error == "") ? Theme.win : Theme.gold;
@@ -1322,21 +1370,30 @@ export component MainWindow inherits Window {
                     }
                     HorizontalBox {
                         padding: 0;
-                        DialogButton { init => { self.focus(); } text: Locale.text("Закрыть", "Close"); clicked => { root.dismiss-report(); } }
+                        DialogButton {
+                            property <bool> waiting: root.report-busy;
+                            init => { self.focus(); }
+                            changed waiting => { if self.waiting { self.focus(); } }
+                            text: Locale.text("Закрыть", "Close");
+                            clicked => { root.dismiss-report(); }
+                        }
                         Rectangle { horizontal-stretch: 1; }
                         if root.report-zip != "": DialogButton {
-                            text: Locale.text("Показать ZIP", "Show ZIP");
-                            clicked => { root.report-copy-status = ""; root.feedback(FeedbackAction.show-zip); }
+                            text: root.report-busy && root.showing-zip ? Locale.text("Открываем…", "Opening…") : Locale.text("Показать ZIP", "Show ZIP");
+                            enabled: !root.report-busy;
+                            clicked => { root.report-copy-status = ""; root.showing-zip = true; root.feedback(FeedbackAction.show-zip); }
                         }
                         if root.report-link != "": DialogButton {
                             text: Locale.text("Скопировать ссылку", "Copy link");
                             clicked => { root.report-copy-status = root.copy-text(root.report-link) ? root.copy-success : root.copy-error; }
                         }
                         DialogButton {
-                            text: root.report-zip != "" ? Locale.text("Открыть GitHub", "Open GitHub")
+                            enabled: !root.report-busy;
+                            text: root.report-busy && !root.showing-zip ? (root.report-zip == "" ? Locale.text("Готовим ZIP…", "Preparing ZIP…") : Locale.text("Открываем…", "Opening…"))
+                                : root.report-zip != "" ? Locale.text("Открыть GitHub", "Open GitHub")
                                 : Locale.text("Подготовить ZIP и открыть GitHub", "Prepare ZIP and open GitHub");
                             primary: true;
-                            clicked => { root.report-copy-status = ""; root.feedback(FeedbackAction.report); }
+                            clicked => { root.report-copy-status = ""; root.showing-zip = false; root.feedback(FeedbackAction.report); }
                         }
                     }
                 }
@@ -1466,13 +1523,17 @@ export component MainWindow inherits Window {
             profile=>{ root.choose-profile-tab(0);root.navigate(Section.profile); }
             fighters(i)=>{ root.featured-fighter(i); }
             archive=>{ root.navigate(Section.archive); }
-            recent(index)=>{root.recent-match(index);}
-            if home.count>0 && root.profile-rows.length>0 && !root.trend.loading: MatchList {
-                x:0px;y:home.height - self.height;width:home.width;height:home.visible-rows*Theme.row-height;
-                headings:false; rows:root.profile-rows;art:root.art;selected:root.preview-at;
+            recent(index)=>{latest.focus-row(index);}
+            available:root.trend.loading ? 0 : root.profile-rows.length;
+            row-range:home.available>0 ? latest.visible-range : "";
+            latest := MatchList {
+                visible:home.count>0 && root.profile-rows.length>0 && !root.trend.loading;
+                x:0px;y:home.height - self.height;width:home.width;height:Theme.header-height + home.visible-rows*Theme.row-height;
+                side-control:true;mine-left:root.mine-left;change-side(on)=>{root.change-side(on);}
+                rows:root.profile-rows;art:root.art;selected:root.preview-at;
                 ready:root.ready-to-watch;busy:root.watching || root.edit-busy;
                 playing-key:root.playing-key;pending-key:root.pending-key;
-                enabled:root.can-open;
+                enabled:root.can-open && self.visible;
                 select(i)=>{root.preview-at=i;}
                 watch(i)=>{root.profile-action(i,0);}
                 favorite(i)=>{root.profile-action(i,1);}
@@ -1539,7 +1600,7 @@ export component MainWindow inherits Window {
             }
             if root.profile-data.position>0: ProfileNav {
                 compact:profile-body.compact;stamp:root.profile-data.mkx-note;
-                editing <=> root.date-editor;account:root.profile-data.position; lifetime:root.profile-tab==1 && root.roster.source==4;
+                editing <=> root.date-editor;account:root.profile-data.position;
                 tab:root.profile-tab;online:root.mkx-source && !root.duel-open;series:root.trend;mode <=> root.profile-mode;
                 choose(i)=>{root.choose-profile-tab(i);}
                 period(i,a,b)=>{root.matrix-row=0;root.matrix-col=0;root.matrix-top=0;root.trend-key=-1;root.preview-at=-1;root.select-period(i,a,b);}
@@ -1555,12 +1616,14 @@ export component MainWindow inherits Window {
                 change(k)=>{root.duel-change(k,"");}
             }
             if !root.date-editor && root.profile-data.position>0 && root.profile-tab==3: DuelPage {
-                series:root.trend; data:root.duel; art:root.art;
+                compact:profile-body.compact;series:root.trend; data:root.duel; art:root.art;
                 back=>{root.close-duel();}
                 change(k,s)=>{if (k<1 || k>3) && (k<11 || k>16) {root.preview-at=-1;}root.duel-change(k,s);}
                 drill=>{root.recent-match(250);}
-                if root.duel.available: MatchList {
-                        show-range:true;
+                row-range:duel-list.visible-range;
+                duel-list := MatchList {
+                        visible:root.duel.available && root.duel.picked;
+                        side-control:true;mine-left:root.mine-left;change-side(on)=>{root.change-side(on);}
                         rows:root.profile-rows;art:root.art;selected:root.preview-at;
                         ready:root.ready-to-watch;busy:root.watching || root.edit-busy;
                         playing-key:root.playing-key;pending-key:root.pending-key;
@@ -1574,8 +1637,13 @@ export component MainWindow inherits Window {
             }
             if !root.date-editor && root.profile-data.position>0 && root.profile-tab==5: SetsPage {
                 compact:profile-body.compact;series:root.trend;drill=>{root.recent-match(251);}
-                if root.profile-rows.length>0: MatchList {
-                        show-range:true;
+                row-range:set-list.visible-range;
+                player <=> root.set-player;player-key <=> root.set-player-key;filtered:root.set-metrics;art:root.art;
+                lookup(s)=>{return root.scope-hints(false,false,s);}
+                search=>{root.preview-at=-1;root.refresh-profile-rows();}
+                set-list := MatchList {
+                        visible:root.profile-rows.length>0;
+                        side-control:true;mine-left:root.mine-left;change-side(on)=>{root.change-side(on);}
                         rows:root.profile-rows;art:root.art;selected:root.preview-at;
                         ready:root.ready-to-watch;busy:root.watching || root.edit-busy;
                         playing-key:root.playing-key;pending-key:root.pending-key;
@@ -1601,8 +1669,8 @@ export component MainWindow inherits Window {
             if !root.date-editor && root.profile-data.position>0 && (root.profile-tab==1 || root.profile-tab==2 || root.profile-tab==6): RosterPage {
                 matchup(i)=>{root.open-duel(i);}
                 cursor <=> root.roster-cursor;suggesting <=> root.rival-suggesting;
-                highlight:root.usage-portrait;table:root.roster; search <=> root.opponent-search; art:root.art; series:root.trend; nick:root.profile-data.name; last <=> root.roster-last;
-                change(k,v)=>{if k==0 {root.usage-portrait=0;}root.roster-change(k,v);}
+                highlight:root.featured-portrait;table:root.roster; search <=> root.opponent-search; art:root.art; series:root.trend; nick:root.profile-data.name; last <=> root.roster-last;
+                change(k,v)=>{if k==0 {root.featured-portrait=0;}root.roster-change(k,v);}
                 back=>{if root.roster.against {root.roster-change(5,0);} else {root.choose-profile-tab(0);}}
                 drill(k)=>{root.recent-match(k+10);}
             }
@@ -1678,12 +1746,28 @@ export component MainWindow inherits Window {
                             : !root.connected && !root.plugin-active ? Locale.text("Для просмотра записей, автозаписи и оверлея нажмите «Настроить связь». Если загрузчика нет, лаунчер установит его в папку игры.", "Select Set up for playback, auto-recording and the overlay. If needed, the launcher installs the loader in the game folder.")
                             : root.game-running && !root.plugin-active ? root.unavailable
                             : root.plugin-active ? Locale.text("Игра на связи. Просмотр записей доступен.", "Game connected. Playback is available.")
-                            : Locale.text("Связь настроена. Оставьте лаунчер открытым при запуске игры через Steam.", "Ready. Keep the launcher open when starting the game through Steam.");
+                            : Locale.text("Связь настроена.", "Game integration is ready.");
                         SettingButton {
                             text: root.connected ? Locale.text("Отключить связь", "Disconnect") : Locale.text("Настроить связь", "Set up");
                             enabled: !root.frame-lab-active && root.game-found && !root.game-running && !root.game-starting && root.session-owner && (root.can-record || root.connected) && (!root.mods-suspended || !root.connected);
                             clicked => { root.toggle-plugin(false); }
                         }
+                    }
+                    Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("Запускать хаб вместе с MKX","Start the hub with MKX");
+                        toggle:true;full-width:true;
+                        active:root.start-with-game;
+                        available:root.session-owner && !root.start-checking && !root.switching && (root.start-with-game || (root.connected && root.binding-error=="" && root.can-record && !root.mods-suspended && !root.frame-lab-detected));
+                        highlight:root.start-with-game && (root.start-needs-review || root.mods-suspended || root.frame-lab-detected);
+                        description:root.start-checking ? Locale.text("Проверяем файлы хаба…","Checking hub files…")
+                            : !root.connected ? Locale.text("Сначала настройте связь с игрой.","Set up game integration first.")
+                            : root.mods-suspended || root.frame-lab-detected ? Locale.text("При наличии модов сначала откройте хаб и выберите режим запуска игры.","With mods installed, open the hub first and choose how to launch the game.")
+                            : root.start-needs-review ? Locale.text("Автозапуск приостановлен. Выключите и снова включите настройку для этой копии хаба.","Startup paused. Turn this option off and on again for this copy of the hub.")
+                            : !root.can-record || root.binding-error!="" ? Locale.text("Автозапуск недоступен. Проверьте связь с игрой.","Startup unavailable. Check game integration.")
+                            : root.start-with-game ? Locale.text("При запуске MKX из Steam хаб откроется в трее. Со сторонними модами сначала откройте хаб.","When MKX starts from Steam, the hub opens in the tray. With third-party mods, open the hub first.")
+                            : Locale.text("Включите, чтобы при запуске MKX из Steam хаб открывался в трее. Иначе сначала откройте хаб вручную.","Enable to open the hub in the tray when MKX starts from Steam. Otherwise, open the hub first.");
+                        change(on)=>{root.toggle-game-start(on);}
                     }
                     Setting {
                         row-height: groups.row-height;
@@ -2092,22 +2176,9 @@ export component MainWindow inherits Window {
                         width:Theme.history-toggle; text:Locale.text("Вся история","Full history");
                         clicked=>{root.navigate(Section.archive);}
                     }
-                    if archive-page.can-summarize: HorizontalLayout {
-                        spacing:0px;
-                        for choice[i] in [Locale.text("Фильтры","Filters"),Locale.text("Сводка","Summary")]: Button {
-                            width:Theme.history-toggle; text:choice; focus-gap:0px;
-                            selected:archive-page.summary==(i==1);
-                            accessible-checkable:true;
-                            accessible-checked:self.selected;
-                            accessible-description:i==0 ? Locale.text("Уточнить выборку матчей","Filter the current matches")
-                                : Locale.text("Личные сетевые матчи по текущим фильтрам","Your online matches matching the current filters");
-                            enabled:i==0 || root.filter-error=="";
-                            clicked=>{
-                                root.suggesting=false;
-                                root.history-summary=i==1;
-                                self.focus();
-                            }
-                        }
+                    if archive-page.can-summarize: PanelToggle {
+                        filters:!archive-page.summary;can-summarize:root.filter-error=="";
+                        change(v)=>{root.suggesting=false;root.history-summary=!v;}
                     }
                 }
                 filter-strip := Rectangle {
@@ -2150,7 +2221,7 @@ export component MainWindow inherits Window {
                         dismiss => { root.suggesting = false; }
                         results => { matches.enter(); }
                         choose(index) => { root.choose-hint(index); }
-                        request(edited) => { root.show-hints(false,edited); }
+                        request(edited) => { if edited {root.player-key="";} root.show-hints(false,edited); }
                     }
                     fighter-input := SearchField {
                         placeholder-text: archive-page.compact
@@ -2169,13 +2240,17 @@ export component MainWindow inherits Window {
                         }
                     }
                     Button {
-                        text: root.extra-filters ? (archive-page.compact ? Locale.text("Свернуть", "Collapse") : Locale.text("Скрыть фильтры", "Hide filters")) : root.has-extra ? Locale.text("Дата и итог •", "Date and result •") : Locale.text("Дата и итог", "Date and result");
+                        text: root.extra-filters ? Locale.text("Свернуть", "Collapse") : root.has-extra ? Locale.text("Ещё •", "More •") : Locale.text("Ещё", "More");
+                        accessible-description:Locale.text("Тип матча, период и результат", "Match type, date range and result");
                         clicked => { root.extra-filters = !root.extra-filters; }
                     }
-                    Button {
-                        text: Locale.text("Сбросить", "Reset");
-                        enabled: root.recorded-only || root.has-extra || root.player-filter != "" || root.fighter-filter != "" || root.favorites-only;
-                        clicked => { root.clear-filters(); }
+                    reset-history := FilterReset {
+                        enabled: root.recorded-only || root.has-extra || root.player-filter != "" || root.fighter-filter != "" || root.favorites-only || root.perspective != 0;
+                        clicked => {
+                            root.clear-filters();
+                            if root.rows.length > 0 { matches.enter(); }
+                            else { open-recording.focus(); }
+                        }
                     }
                 }
                 }
@@ -2183,7 +2258,14 @@ export component MainWindow inherits Window {
                 if root.extra-filters && archive-page.summary: Rectangle { height:Theme.control-height; }
                 if root.extra-filters && !archive-page.summary && (root.recent-caption == "" || root.from-trend): HorizontalBox {
                     padding: 0;
-                    spacing: Theme.gap;
+                    spacing: archive-page.compact ? Theme.tight-gap : Theme.gap;
+                    ComboBox {
+                        min-width: Theme.kind-choice-min;
+                        model: root.kind-choices;
+                        option-label: Locale.text("Тип матча","Match type");
+                        current-index <=> root.match-kind;
+                        selected(value) => {root.filters-changed();}
+                    }
                     Status { text: Locale.text("С", "From"); vertical-alignment: center; }
                     DateField {
                         label: Locale.text("Календарь начала", "Select start date");
@@ -2199,12 +2281,14 @@ export component MainWindow inherits Window {
                         open(offset) => { archive-page.open-calendar(true, offset); }
                     }
                     ComboBox {
+                        min-width: Theme.kind-choice-min;
                         model: root.result-choices;
                         current-index <=> root.outcome;
                         selected(value) => { root.filters-changed(); }
                     }
-                    Status { text: Locale.text("Для", "For"); vertical-alignment: center; }
+                    if !archive-page.compact: Status { text: Locale.text("Для", "For"); vertical-alignment: center; }
                     ComboBox {
+                        min-width: Theme.kind-choice-min;
                         model: root.perspective-choices;
                         current-index <=> root.perspective;
                         enabled: root.relative-result;
@@ -2213,10 +2297,11 @@ export component MainWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                 }
                 if !root.extra-filters && root.has-extra: Status {
-                    text: (root.from-date != "" || root.until-date != "" ? (root.from-date == "" ? "…" : root.from-date) + " – " + (root.until-date == "" ? "…" : root.until-date) + "   ·   " : "") + root.result-label;
+                    text: (root.match-kind!=0 ? root.kind-choices[root.match-kind] + "   ·   " : "") + (root.from-date != "" || root.until-date != "" ? (root.from-date == "" ? "…" : root.from-date) + " – " + (root.until-date == "" ? "…" : root.until-date) + "   ·   " : "") + root.result-label;
                 }
                 matches := MatchList {
-                    property <bool> other: root.recorded-only || (self.dates && root.favorites-only) || root.outcome != 0 || root.player-filter != "" || root.fighter-filter != "";
+                    side-control:true;mine-left:root.mine-left;change-side(on)=>{root.change-side(on);}
+                    property <bool> other: root.match-kind!=0 || root.recorded-only || (self.dates && root.favorites-only) || root.outcome != 0 || root.player-filter != "" || root.fighter-filter != "";
                     property <bool> dates: root.from-date != "" || root.until-date != "";
                     empty-text: root.from-trend && !self.filtered ? Locale.text("В этой выборке больше нет матчей.","No matches left in this selection.") : root.recent-caption != "" && !root.from-trend ? Locale.text("Матч больше не найден в истории.","Match no longer found in history.") : root.filter-error != "" || archive-page.picking || root.hidden-import ? ""
                         : self.other ? Locale.text("Совпадений нет. Измените запрос или сбросьте фильтры.", "No matches. Change your search or clear the filters.")
@@ -2224,13 +2309,17 @@ export component MainWindow inherits Window {
                         : self.dates ? Locale.text("За этот период матчей нет", "No matches in this period")
                         : Locale.text("История матчей пока пуста", "No matches in your history yet") + "\n" + root.recent-hint;
                     empty-hint: root.recent-caption=="" && !self.other && !self.dates && !root.favorites-only ? root.recent-scope : "";
-                    empty-action: self.other ? Locale.text("Сбросить фильтры", "Clear filters")
+                    empty-action: self.filtered && filter-strip.visible && !archive-page.summary ? ""
+                        : self.other ? Locale.text("Сбросить фильтры", "Reset filters")
                         : root.favorites-only ? Locale.text("Все записи", "All recordings")
                         : self.dates ? Locale.text("Очистить даты","Clear dates")
                         : root.recent-action;
                     filtered: root.favorites-only || self.other || self.dates;
                     can-recover: self.filtered || (root.recent-caption=="" && root.recent-enabled);
-                    empty-library => { open-recording.focus(); }
+                    empty-library => {
+                        if self.empty-action == "" && self.filtered { reset-history.focus(); }
+                        else { open-recording.focus(); }
+                    }
                     recover => {
                         if self.filtered {
                             root.clear-filters();
@@ -2261,11 +2350,22 @@ export component MainWindow inherits Window {
                     padding: 0;
                     spacing: Theme.gap;
                     open-recording := Button {
-                        text: Locale.text("Открыть файл…", "Open file…");
+                        text: Locale.text("Импорт файла…", "Import file…");
+                        accessible-description:Locale.text("Сначала откроется карточка записи. Её можно сохранить или посмотреть.", "Preview a recording, then save or watch it.");
                         enabled: root.can-open;
                         clicked => { if root.mods-restored { root.review-mods(); } else { root.open-file(); } }
                     }
-                    Rectangle {horizontal-stretch:1;}
+                    Button {
+                        text: Locale.text("Импорт из папки…", "Import from folder…");
+                        accessible-description: Locale.text("Добавить записи из выбранной папки без вложенных папок.", "Add recordings from the chosen folder, skipping subfolders.");
+                        enabled:root.can-open && !root.switching;
+                        clicked=>{ if root.mods-restored {root.review-mods();} else {root.import-folder();} }
+                    }
+                    Text {
+                        horizontal-stretch:1;horizontal-alignment:right;vertical-alignment:center;
+                        text:matches.visible-range;color:Theme.secondary;font-size:Theme.caption-size;
+                        overflow:elide;
+                    }
                     Button {
                         text: Locale.text("Показать в папке", "Show in folder");
                         accessible-description: Locale.text("Выделить запись в Проводнике","Select the recording in Explorer");
@@ -2284,7 +2384,9 @@ export component MainWindow inherits Window {
                         clicked => { root.restore-record(root.selected); }
                     }
                     if root.is-set: Button {
-                        text: Locale.text("Открыть сет","Open set"); primary: true; clicked => {root.open-set(root.selected);}
+                        text: root.rows[root.selected].hill ? Locale.text("Открыть сессию","Open session") : Locale.text("Открыть сет","Open set");
+                        primary: true;
+                        clicked => {root.open-set(root.selected);}
                     }
                     if !root.is-set && !root.can-restore && (!root.watching || !root.watch-hidden): Button {
                         icon: @image-url("../../crates/ui/play.svg"); text: Locale.text("Смотреть", "Watch");

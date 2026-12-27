@@ -23,7 +23,18 @@ pub enum Scene {
     Panorama,
     Mask,
     Crossroads,
+    Versus,
+    Smoke,
 }
+
+// Versus is never an implicit fallback: it needs an eligible profile.
+const SCENES: [Scene; 5] = [
+    Scene::Moon,
+    Scene::Panorama,
+    Scene::Mask,
+    Scene::Crossroads,
+    Scene::Smoke,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Choice {
@@ -34,15 +45,16 @@ pub struct Choice {
     pub color: bool,
 }
 
-// A full cycle covers each combination of four scenes, two cameras,
+// A full cycle covers each combination of five scenes, two cameras,
 // four seasonal tickets, twenty pose tickets and a hundred color tickets.
 fn select(month: i8, day: i8, draw: u64) -> Choice {
+    let variations = draw / SCENES.len() as u64;
     Choice {
-        scene: [Scene::Moon, Scene::Panorama, Scene::Mask, Scene::Crossroads][(draw % 4) as usize],
-        close: draw & 4 != 0,
-        sleigh: festive(month, day, ((draw / 8) % 4) as u8),
-        rocker: (draw / 32).is_multiple_of(20),
-        color: (draw / 640).is_multiple_of(100),
+        scene: SCENES[(draw % SCENES.len() as u64) as usize],
+        close: variations & 1 != 0,
+        sleigh: festive(month, day, ((variations / 2) % 4) as u8),
+        rocker: (variations / 8).is_multiple_of(20),
+        color: (variations / 160).is_multiple_of(100),
     }
 }
 
@@ -53,6 +65,20 @@ pub fn choice() -> Choice {
         let today = crate::search::today();
         select(today.month(), today.day(), RandomState::new().hash_one(()))
     })
+}
+
+fn qualifies(matches: usize, ticket: u8) -> bool {
+    matches > 0 && usize::from(ticket) < matches.min(9) + 1
+}
+
+/// One independent ticket per process. No retries on profile refresh.
+/// Two fortieths for the first meeting, plus one per extra meeting up to ten.
+pub fn versus(matches: usize) -> bool {
+    static TICKET: OnceLock<u8> = OnceLock::new();
+    qualifies(
+        matches,
+        *TICKET.get_or_init(|| (RandomState::new().hash_one(()) % 40) as u8),
+    )
 }
 
 fn draws_emblem(ticket: u64) -> bool {
@@ -423,9 +449,16 @@ pub fn compose_layers(
     if !valid(width, height, pixels) || hover.as_ref().is_some_and(|p| p.len() != pixels.len()) {
         return None;
     }
-    let order = [Scene::Moon, Scene::Panorama, Scene::Mask, Scene::Crossroads];
     let (w, h) = (width as usize, height as usize);
-    for scene in std::iter::once(pick.scene).chain(order.into_iter().filter(|s| *s != pick.scene)) {
+    let fallback = if pick.scene == Scene::Versus {
+        choice().scene
+    } else {
+        pick.scene
+    };
+    for scene in std::iter::once(pick.scene)
+        .chain((pick.scene != fallback).then_some(fallback))
+        .chain(SCENES.into_iter().filter(|s| *s != fallback))
+    {
         let color = scene != Scene::Panorama && pick.color;
         let alternate = hover.as_deref_mut().filter(|_| !color);
         let paired = alternate.is_some();
@@ -442,7 +475,7 @@ pub fn compose_layers(
             Scene::Panorama => {
                 panorama::Panorama::paint(folder, pick.sleigh, w, h, pixels, alternate).is_some()
             }
-            Scene::Mask | Scene::Crossroads => {
+            Scene::Mask | Scene::Crossroads | Scene::Versus | Scene::Smoke => {
                 studio::render(folder, w, h, Choice { scene, ..pick }, pixels, alternate).is_some()
             }
         };
@@ -484,6 +517,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn versus_is_a_single_personal_draw_with_a_quarter_cap() {
+        let hits = |matches| (0..40).filter(|&t| qualifies(matches, t)).count();
+        assert_eq!(
+            [0, 1, 2, 5, 8, 9, 10, usize::MAX].map(hits),
+            [0, 2, 3, 6, 9, 10, 10, 10]
+        );
+        assert!(!SCENES.contains(&Scene::Versus));
+        assert!(!versus(0));
+        let initial = versus(4);
+        assert_eq!(initial, versus(4));
+        assert!(!initial || versus(9));
+    }
+
+    #[test]
     fn one_emblem_ticket_in_fifty_and_no_reroll() {
         for start in [0, 7, 94, u64::MAX - 50] {
             assert_eq!((start..start + 50).filter(|&t| draws_emblem(t)).count(), 1);
@@ -509,8 +556,8 @@ mod tests {
         ] {
             assert_eq!(chances(m, d), expected, "{m}/{d}");
         }
-        for scene in [Scene::Moon, Scene::Panorama, Scene::Mask, Scene::Crossroads] {
-            let rolls: Vec<_> = (0..64000)
+        for scene in SCENES {
+            let rolls: Vec<_> = (0..16000 * SCENES.len() as u64)
                 .map(|d| select(12, 24, d))
                 .filter(|p| p.scene == scene)
                 .collect();
@@ -534,7 +581,7 @@ mod tests {
     fn hover_matches_the_same_view_and_never_rerolls_an_effect() {
         let folder = std::env::var_os("MKX_ASSET_DIR").unwrap();
         let folder = Path::new(&folder);
-        for scene in [Scene::Moon, Scene::Panorama, Scene::Mask, Scene::Crossroads] {
+        for scene in SCENES.into_iter().chain([Scene::Versus]) {
             let pick = Choice {
                 scene,
                 sleigh: true,

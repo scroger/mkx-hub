@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] — 2026-12-27
+
+### Highlights
+
+- Match History groups King of the Hill and Survivor matches into separate sessions by mode. Each session shows your score and a timeline, even when opponents change.
+- The home page lists your 10 most recent online matches. Select a result to focus that match in the list.
+- Import recordings by folder and filter by match type. Select Player 1 to appear on the left.
+- In Settings → Game, enable “Start the hub with MKX” to open the hub in the tray. With third-party mods, open the hub first.
+
+### Match History and profiles
+
+- Summary and Filters share one panel. Reset clears only the filters in the current list.
+- Search for opponents in Sets. The Matchups tab keeps your selection across tabs and shows recent matches once you choose a fighter or an opponent.
+- Lists show the visible row range and the last known player name. Group arrows and scores use the regular text color. A crown marks King of the Hill and Survivor sessions.
+
+### Startup and updates
+
+- The Getting ready window appears even on quick launches. The hub connects to the recordings folder in the background.
+- Both beta.2 and beta.3 can update directly to RC1. The hub downloads the app ZIP automatically. For a first installation, download Setup.exe. Copies on network drives can only check for updates.
+- The notification and report show when the error occurred. The hub stays responsive while File Explorer shows the ZIP and the browser opens GitHub.
+
 ## [1.0.0-beta.3] — 2026-12-26
 
 ### Highlights

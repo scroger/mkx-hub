@@ -96,7 +96,7 @@ pub fn load(folder: &Path, index: usize) -> Option<Vec<u8>> {
     Some(decode(folder, index, HomeMode::Bright, false)?.image.rgba)
 }
 
-fn decode(folder: &Path, index: usize, mode: HomeMode, detail: bool) -> Option<Background> {
+fn screen(folder: &Path, index: usize) -> Option<(Vec<u8>, usize)> {
     let Screen(name, offset, len, digest, focus) = *SCREENS.get(index)?;
     let mut input = File::open(folder.join(name)).ok()?;
     input.seek(SeekFrom::Start(offset)).ok()?;
@@ -105,8 +105,11 @@ fn decode(folder: &Path, index: usize, mode: HomeMode, detail: bool) -> Option<B
     if Sha256::digest(&bytes)[..16] != digest.to_be_bytes() {
         return None;
     }
-    let raw = unpack(&bytes)?;
-    let mut textures = raw.as_slice();
+    Some((unpack(&bytes)?, focus))
+}
+
+fn decode(folder: &Path, index: usize, mode: HomeMode, detail: bool) -> Option<Background> {
+    let (raw, focus) = screen(folder, index)?;
     let mut out = Background {
         image: if detail {
             Layer::canvas(WIDTH * 2, HEIGHT * 2)
@@ -121,24 +124,52 @@ fn decode(folder: &Path, index: usize, mode: HomeMode, detail: bool) -> Option<B
         brighten: mode != HomeMode::Dark,
         detail: detail.then(Faction::new),
     };
-    // Eight BC7 tiles cover 1920 x 1088, with eight padding rows.
+    tiles(&raw, |tile, width, x, y| {
+        shading.tile(tile, width, x, y, &mut out)
+    })?;
+    Some(out)
+}
+
+/// The About scene uses the original colors behind the two fighters.
+pub(super) fn tower(folder: &Path) -> Option<Vec<u8>> {
+    let (raw, _) = screen(folder, FIGHTERS)?;
+    let mut rgba = vec![0; (4 * WIDTH * HEIGHT) as usize];
+    tiles(&raw, |tile, width, left, top| {
+        for (i, block) in tile.as_chunks::<16>().0.iter().enumerate() {
+            let x = left + 2 * (i % (width / 4));
+            let y = top + 2 * (i / (width / 4));
+            if y >= HEIGHT as usize {
+                break;
+            }
+            let mut px = [0; 64];
+            bcdec_rs::bc7(block, &mut px, 16);
+            for j in 0..2 {
+                let dst = 4 * ((y + j) * WIDTH as usize + x);
+                for k in 0..8 {
+                    let p = j * 32 + k + (k / 4) * 4;
+                    rgba[dst + k] =
+                        ((px[p] as u16 + px[p + 4] as u16 + px[p + 16] as u16 + px[p + 20] as u16)
+                            / 4) as u8;
+                }
+            }
+        }
+    })?;
+    Some(rgba)
+}
+
+// Eight BC7 tiles cover 1920 x 1088, with eight padding rows.
+fn tiles(mut textures: &[u8], mut visit: impl FnMut(&[u8], usize, usize, usize)) -> Option<()> {
     for row in 0..2 {
         let mut x = 0;
         for width in [1024, 512, 256, 128] {
             let height = if row == 0 { 1024 } else { 64 };
             let (tile, rest) = textures.split_at_checked(313 + width * height)?;
             textures = rest;
-            shading.tile(
-                &tile[305..305 + width * height],
-                width,
-                x,
-                row * 512,
-                &mut out,
-            );
+            visit(&tile[305..305 + width * height], width, x, row * 512);
             x += width / 2;
         }
     }
-    Some(out)
+    Some(())
 }
 
 fn unpack(mut bytes: &[u8]) -> Option<Vec<u8>> {

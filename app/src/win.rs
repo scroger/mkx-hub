@@ -316,6 +316,111 @@ fn open_steam(url: &str) -> isize {
     shell_open(url)
 }
 
+type Reply<T> = Box<dyn FnOnce(&crate::ui::MainWindow, T)>;
+
+/// Share the same dispatch code across every folder, URL and ZIP handler.
+pub(crate) fn off_ui<T: Default + Send + Sync + 'static>(
+    ui: &crate::ui::MainWindow,
+    task: impl FnOnce() -> T + Send + 'static,
+    reply: impl FnOnce(&crate::ui::MainWindow, T) + 'static,
+) {
+    dispatch(ui, Box::new(task), Box::new(reply));
+}
+
+/// A shell extension can pump nested messages or never return. Never wait for
+/// it in a Slint callback. Bound both the wait and detached work on retries.
+fn dispatch<T: Default + Send + Sync + 'static>(
+    ui: &crate::ui::MainWindow,
+    task: Box<dyn FnOnce() -> T + Send>,
+    reply: Reply<T>,
+) {
+    use slint::ComponentHandle;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    fn poll<T: Default + 'static>(
+        weak: slint::Weak<crate::ui::MainWindow>,
+        result: Arc<OnceLock<T>>,
+        until: Instant,
+        reply: Reply<T>,
+    ) {
+        let Some(ui) = weak.upgrade() else { return };
+        // The worker is the only other owner. Take the value after it exits,
+        // without acquiring a lock or joining a thread in the event loop.
+        match Arc::try_unwrap(result) {
+            Ok(slot) => reply(&ui, slot.into_inner().unwrap_or_default()),
+            Err(result) if Instant::now() < until => {
+                slint::Timer::single_shot(Duration::from_millis(32), move || {
+                    poll(weak, result, until, reply)
+                });
+            }
+            Err(_) => {
+                mkx_log::log!("desktop request timed out");
+                reply(&ui, T::default());
+            }
+        }
+    }
+    if ACTIVE
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            (n < 6).then_some(n + 1)
+        })
+        .is_err()
+    {
+        reply(ui, T::default());
+        return;
+    }
+    let slot = Slot;
+    let result = Arc::new(OnceLock::new());
+    let out = result.clone();
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _slot = slot;
+        let _ = out.set(task());
+    });
+    poll(
+        ui.as_weak(),
+        result,
+        Instant::now() + Duration::from_secs(10),
+        reply,
+    );
+}
+
+/// Explorer and browser delegates require an apartment on the calling thread.
+pub(crate) fn shell(
+    ui: &crate::ui::MainWindow,
+    task: impl FnOnce() -> bool + Send + 'static,
+    reply: impl FnOnce(&crate::ui::MainWindow, bool) + 'static,
+) {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: constructed once on this thread after successful initialization.
+            unsafe { CoUninitialize() };
+        }
+    }
+    off_ui(
+        ui,
+        move || {
+            // SAFETY: a new worker owns this apartment for the duration of the request.
+            if unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_err() {
+                return false;
+            }
+            let _apartment = Apartment;
+            task()
+        },
+        reply,
+    );
+}
+
 pub(crate) fn open_release(version: &str) -> bool {
     mkx_update::release_url(version).is_some_and(|url| shell_open(&url) > 32)
 }
@@ -445,7 +550,7 @@ pub(crate) fn allow_game_focus(pid: u32) {
     }
 }
 
-/// Select a file in Explorer on the OLE-initialized window thread.
+/// Select a file in Explorer on a shell worker.
 pub(crate) fn reveal_file(path: &std::path::Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};

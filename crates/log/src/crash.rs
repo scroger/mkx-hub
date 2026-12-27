@@ -70,7 +70,10 @@ pub fn valid_version(version: &str) -> bool {
     fn number(part: &str) -> bool {
         part.len() <= 5 && part.bytes().all(|b| b.is_ascii_digit()) && part.parse::<u16>().is_ok()
     }
-    let base = match version.split_once("-beta.") {
+    let base = match version
+        .split_once("-beta.")
+        .or_else(|| version.split_once("-rc."))
+    {
         Some((base, n)) if number(n) => base,
         Some(_) => return false,
         None => version,
@@ -836,8 +839,15 @@ mod tests {
     }
 
     #[test]
-    fn report_versions_accept_numbered_betas_only() {
-        for version in ["1.0.0", "1.0.0-beta.1", "1.0.1-beta.23"] {
+    fn report_versions_accept_stable_numbered_beta_and_release_candidates() {
+        assert!(valid_version(env!("CARGO_PKG_VERSION")));
+        for version in [
+            "1.0.0",
+            "1.0.0-beta.1",
+            "1.0.1-beta.23",
+            "1.0.0-rc.1",
+            "1.0.1-rc.23",
+        ] {
             assert!(valid_version(version));
         }
         for bad in [
@@ -848,6 +858,13 @@ mod tests {
             "1.2.3-beta.65536",
             "1.2.3-beta.1.1",
             "1.2.3-beta.1-beta.1",
+            "1.2.3-rc.",
+            "1.2.3-rc.1&body=hidden",
+            "1.2.3-rc.user",
+            "1.2.3-rc.65536",
+            "1.2.3-beta.1-rc.1",
+            "1.2.3-rc.1-beta.1",
+            "1.2.3-rc.1\nextra",
             "1.2.3+name",
             "1.2.3.4",
         ] {

@@ -346,7 +346,9 @@ fn feedback_window() {
     let report = std::env::var_os("MKX_TEST_REPORT").is_some();
     if report {
         mkx_log::RecordingError::GameSave.save(tmp.path()).unwrap();
-        ui.set_report_text(mkx_log::latest_report(tmp.path()).unwrap().text.into());
+        let report = mkx_log::latest_report(tmp.path()).unwrap();
+        ui.set_report_time(crate::feedback::report_time(&report.text).into());
+        ui.set_report_text(report.text.into());
         ui.set_recording_problem("GameSave".into());
         ui.set_reviewing(true);
     }
@@ -374,4 +376,73 @@ fn feedback_window() {
             1
         );
     }
+}
+
+#[test]
+fn report_click_does_not_wait_for_explorer_or_close_the_next_report() {
+    use crate::ui::FeedbackAction;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::time::{Duration, Instant};
+
+    static REVEALS: AtomicUsize = AtomicUsize::new(0);
+    static OPENS: AtomicUsize = AtomicUsize::new(0);
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+    static FINISHED: AtomicBool = AtomicBool::new(false);
+    fn wait_for(condition: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !condition() {
+            assert!(start.elapsed() < Duration::from_secs(4));
+            slint::platform::update_timers_and_animations();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let _window = super::install_test_window();
+    let ui = MainWindow::new().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    mkx_log::RecordingError::GameSave.save(tmp.path()).unwrap();
+    let report = mkx_log::latest_report(tmp.path()).unwrap();
+    ui.set_report_text(report.text.into());
+    ui.set_reviewing(true);
+    let weak = ui.as_weak();
+    ui.on_dismiss_report(move || {
+        let ui = weak.unwrap();
+        crate::feedback::cancel(&ui);
+        ui.set_reviewing(false);
+    });
+    crate::feedback::install_form(
+        &ui,
+        tmp.path().to_owned(),
+        |file| {
+            REVEALS.fetch_add(1, SeqCst);
+            let start = Instant::now();
+            while !RELEASE.load(SeqCst) && start.elapsed() < Duration::from_secs(6) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            FINISHED.store(true, SeqCst);
+            file.is_file()
+        },
+        |_| {
+            OPENS.fetch_add(1, SeqCst);
+            true
+        },
+    );
+    ui.invoke_feedback(FeedbackAction::Report);
+    ui.invoke_feedback(FeedbackAction::Report);
+    wait_for(|| REVEALS.load(SeqCst) > 0 && OPENS.load(SeqCst) > 0);
+    assert!(!FINISHED.load(SeqCst));
+    assert!(ui.get_report_busy() && !ui.get_report_link().is_empty());
+    assert_eq!(REVEALS.load(SeqCst), 1);
+    assert_eq!(OPENS.load(SeqCst), 1);
+
+    ui.invoke_dismiss_report();
+    assert!(!ui.get_reviewing() && !ui.get_report_busy());
+    ui.set_reviewing(true);
+    ui.set_report_error("other report".into());
+    RELEASE.store(true, SeqCst);
+    wait_for(|| FINISHED.load(SeqCst));
+    let end = Instant::now() + Duration::from_millis(100);
+    wait_for(|| Instant::now() >= end);
+    assert!(ui.get_reviewing());
+    assert_eq!(ui.get_report_error(), "other report");
 }

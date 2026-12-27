@@ -19,6 +19,8 @@ pub mod calls;
 pub mod history_key;
 #[cfg(windows)]
 pub mod hook;
+#[cfg(windows)]
+pub mod hub_start;
 
 #[cfg(windows)]
 pub mod session;

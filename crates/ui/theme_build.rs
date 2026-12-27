@@ -12,7 +12,7 @@ pub(crate) fn generate(path: &str) {
         ),
         (
             "length",
-            "player-popup fighter-popup notice-width control-height outer-gap small-gap profile-name-size stat-size header-height row-height row-inset column-gap profile-inset matrix-radius home-avatar empty-avatar home-mark account-inset tight-gap date-width date-indent duration-width arena-width result-width result-short result-long selection-width selection-inset row-action-size icon-size stack-inset nick-height score-size body-size caption-size portrait-size trait-size",
+            "player-popup fighter-popup filter-reset-width notice-width control-height outer-gap small-gap profile-name-size stat-size header-height row-height row-inset column-gap profile-inset matrix-radius home-avatar empty-avatar home-mark account-inset tight-gap date-width date-indent duration-width arena-width result-width result-short result-long selection-width selection-inset row-action-size icon-size stack-inset nick-height score-size body-size caption-size portrait-size trait-size",
         ),
         (
             "duration",

@@ -5,7 +5,6 @@ export component Portrait inherits Rectangle {
     in property <int> portrait;
     in property <int> variation;
     in property <bool> allow-icon-only;
-    in property <bool> winner;
     in property <bool> framed: root.has-portrait;
     in property <bool> highlight;
     pure function available(slot: int) -> bool {
@@ -22,7 +21,7 @@ export component Portrait inherits Rectangle {
     }
     if root.framed: Rectangle {
         border-width:Theme.stroke;border-radius:Theme.panel-radius;
-        border-color:root.has-portrait ? Theme.portrait-edge : Theme.control-outline;
+        border-color:root.highlight && root.has-portrait ? Theme.gold : Theme.portrait-edge;
     }
     if root.has-portrait && root.has-variation: Rectangle {
         width: root.width < Theme.portrait-size ? Theme.icon-size : Theme.trait-size;
@@ -38,14 +37,5 @@ export component Portrait inherits Rectangle {
             source: root.art[root.variation];
             colorize: root.highlight ? Theme.gold : transparent;
         }
-    }
-    if root.winner: Rectangle {
-        width: Theme.icon-size + Theme.crown-padding;
-        height: self.width;
-        x: -self.width / 2;
-        y: -self.height / 2;
-        background: Theme.background;
-        border-radius: self.width / 2;
-        Image { width: Theme.icon-size; height: self.width; source: @image-url("crown.svg"); colorize: Theme.gold; }
     }
 }
