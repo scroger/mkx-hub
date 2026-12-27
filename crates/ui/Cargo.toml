@@ -15,4 +15,4 @@ workspace = true
 icu_properties = "2.4"
 
 [dev-dependencies]
-skrifa = "0.44"
+skrifa = "0.50"
