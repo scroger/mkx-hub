@@ -38,3 +38,8 @@ lto = "fat"
 codegen-units = 1
 opt-level = 3
 debug = "line-tables-only" # PDBs to symbolicate crash reports; not embedded in the exe
+
+# Keep desktop code within the ZIP budget supported by existing updaters.
+# The in-game plugin retains the workspace release profile.
+[profile.release.package.mkx-hub]
+opt-level = 2
