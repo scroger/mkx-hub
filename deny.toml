@@ -32,7 +32,7 @@ allow = [
     "OFL-1.1",
 ]
 exceptions = [
-    { crate = "sqlcipher-src@421.0.0", allow = ["blessing", "WTFPL"] },
+    { crate = "sqlcipher-src@422.0.0", allow = ["blessing", "WTFPL"] },
 ]
 unused-allowed-license = "allow"
 

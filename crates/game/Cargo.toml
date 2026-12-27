@@ -46,5 +46,5 @@ replay-hud = ["dep:ab_glyph", "windows/Win32_Graphics_Direct3D11", "windows/Win3
 in-game-overlay = ["replay-hud", "dep:imgui"]
 
 [target.'cfg(windows)'.dependencies.windows]
-version = "0.62"
+version = "0.101"
 features = ["Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Shell"]
