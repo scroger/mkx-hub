@@ -239,27 +239,37 @@ pub(crate) fn set_keys(keys: HudKeys) {
 
 #[derive(Default)]
 struct Shortcuts {
-    previous: Option<(u32, u8)>,
+    previous: Option<([u8; 4], u8)>,
 }
 
 impl Shortcuts {
     fn poll(&mut self, active: bool, down: impl Fn(i32) -> bool) -> u8 {
+        self.poll_with(active, down, crate::speed::original())
+    }
+    fn poll_with(
+        &mut self,
+        active: bool,
+        down: impl Fn(i32) -> bool,
+        lab: Option<&mkx_ipc::LabKeys>,
+    ) -> u8 {
         if !active {
             self.previous = None;
             return 0;
         }
-        let mapping = KEYS.load(Ordering::Relaxed);
+        let mapping = lab.map_or_else(
+            || KEYS.load(Ordering::Relaxed).to_le_bytes().map(|n| 0x6f + n),
+            |l| l.hud,
+        );
         let mut pressed = 0u8;
-        for (i, key) in mapping.to_le_bytes().iter().enumerate() {
-            if down(0x70 + i32::from(*key) - 1) {
+        for (i, key) in mapping.iter().enumerate() {
+            if down(i32::from(*key)) {
                 pressed |= 1 << i;
             }
         }
         let previous = self.previous.replace((mapping, pressed));
         if previous == Some((mapping, 0))
             && pressed.is_power_of_two()
-            && down(0x11)
-            && ![0x10, 0x12, 0x5b, 0x5c].into_iter().any(down)
+            && crate::speed::exact_modifiers(lab.is_some(), lab.is_none(), down)
         {
             pressed
         } else {
@@ -1324,6 +1334,23 @@ mod tests {
         assert!(!is_row(&row("2%   LOW", None)));
     }
 
+    #[test]
+    fn original_lab_hud_avoids_meters_and_loader_reload() {
+        let map = mkx_ipc::LabKeys::new([0x71, 0x72, 0x73, 0x74, 0x75]);
+        let mut state = Shortcuts::default();
+        let mut press = |keys: &[i32]| state.poll_with(true, |vk| keys.contains(&vk), Some(&map));
+        assert_eq!(press(&[]), 0);
+        for key in 0x70..=0x7b {
+            assert_eq!(press(&[0x11, key]), 0);
+        }
+        for i in 0..4 {
+            assert_eq!(press(&[]), 0);
+            assert_eq!(press(&[0x10, 0x36 + i]), 1 << i);
+            assert_eq!(press(&[0x10, 0x36 + i]), 0);
+            assert_eq!(press(&[]), 0);
+            assert_eq!(press(&[0x10, 0x11, 0x36 + i]), 0);
+        }
+    }
     #[test]
     fn hud_requires_fresh_ctrl_chord_even_after_rebind() {
         let mut keys = Shortcuts::default();

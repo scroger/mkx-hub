@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 include!("pit.rs");
 mod panorama;
+mod preview;
+pub use preview::Preview;
 mod studio;
 
 fn festive(month: i8, day: i8, draw: u8) -> bool {
@@ -22,18 +24,23 @@ pub enum Scene {
     Moon,
     Panorama,
     Mask,
+    MaskFloor,
+    MaskFloorGoro,
+    Hat,
     Crossroads,
     Versus,
     Smoke,
 }
 
-// Versus is never an implicit fallback: it needs an eligible profile.
-const SCENES: [Scene; 5] = [
+// One ticket per subject. Neither camera angles nor rare details receive
+// extra tickets. Versus is a separate draw for an eligible profile.
+const SCENES: [Scene; 6] = [
     Scene::Moon,
     Scene::Panorama,
     Scene::Mask,
     Scene::Crossroads,
     Scene::Smoke,
+    Scene::Hat,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,24 +49,64 @@ pub struct Choice {
     pub sleigh: bool,
     pub close: bool,
     pub rocker: bool,
+    pub bloody: bool,
     pub color: bool,
 }
 
-// A full cycle covers each combination of five scenes, two cameras,
-// four seasonal tickets, twenty pose tickets and a hundred color tickets.
+// Independent digits of one session draw: subject, camera, season,
+// pose or blood, color, then the optional silhouette behind the mask.
 fn select(month: i8, day: i8, draw: u64) -> Choice {
-    let variations = draw / SCENES.len() as u64;
+    let count = SCENES.len() as u64;
+    let subject = SCENES[(draw % count) as usize];
+    let camera = draw / count;
+    let season = camera / 2;
+    let detail = season / 4;
+    let tint = detail / 20;
+    let alternate = camera & 1 != 0;
+    let standing = subject == Scene::Mask && alternate;
+    let scene = if standing {
+        if (tint / 100).is_multiple_of(20) {
+            Scene::MaskFloorGoro
+        } else {
+            Scene::MaskFloor
+        }
+    } else {
+        subject
+    };
     Choice {
-        scene: SCENES[(draw % SCENES.len() as u64) as usize],
-        close: variations & 1 != 0,
-        sleigh: festive(month, day, ((variations / 2) % 4) as u8),
-        rocker: (variations / 8).is_multiple_of(20),
-        color: (variations / 160).is_multiple_of(100),
+        scene,
+        close: subject == Scene::Crossroads && alternate,
+        sleigh: festive(month, day, (season % 4) as u8),
+        rocker: subject == Scene::Crossroads && detail.is_multiple_of(20),
+        bloody: standing && detail % 20 == 7,
+        color: tint.is_multiple_of(100),
     }
+}
+
+// Try the same mask with Jason first if the optional model is missing.
+// Allow either camera as a fallback, but never invent a new Easter egg.
+fn candidates(requested: Scene) -> impl Iterator<Item = Scene> {
+    let related: &[Scene] = match requested {
+        Scene::MaskFloorGoro => &[Scene::MaskFloor, Scene::Mask],
+        Scene::MaskFloor => &[Scene::Mask],
+        Scene::Mask => &[Scene::MaskFloor],
+        _ => &[],
+    };
+    std::iter::once(requested)
+        .chain(related.iter().copied())
+        .chain(
+            SCENES
+                .into_iter()
+                .chain([Scene::MaskFloor])
+                .filter(move |s| *s != requested && !related.contains(s)),
+        )
 }
 
 /// Changes of installation, size or language never reroll the scene.
 pub fn choice() -> Choice {
+    if let Some(preview) = preview::SELECTED.get() {
+        return preview.choice;
+    }
     static PICK: OnceLock<Choice> = OnceLock::new();
     *PICK.get_or_init(|| {
         let today = crate::search::today();
@@ -74,6 +121,9 @@ fn qualifies(matches: usize, ticket: u8) -> bool {
 /// One independent ticket per process. No retries on profile refresh.
 /// Two fortieths for the first meeting, plus one per extra meeting up to ten.
 pub fn versus(matches: usize) -> bool {
+    if preview::SELECTED.get().is_some() {
+        return false;
+    }
     static TICKET: OnceLock<u8> = OnceLock::new();
     qualifies(
         matches,
@@ -87,6 +137,9 @@ fn draws_emblem(ticket: u64) -> bool {
 
 /// Independent of the scene, its wordmark and the seasonal decorations.
 pub fn show_emblem() -> bool {
+    if let Some(preview) = preview::SELECTED.get() {
+        return preview.emblem;
+    }
     static SHOW: OnceLock<bool> = OnceLock::new();
     *SHOW.get_or_init(|| draws_emblem(RandomState::new().hash_one(())))
 }
@@ -424,8 +477,15 @@ impl Sky {
     }
 }
 
+/// Only a deliberate, full-color panorama preview gets the secret wordmark.
+pub fn preview_panorama_color() -> bool {
+    preview::SELECTED
+        .get()
+        .is_some_and(|p| p.choice.scene == Scene::Panorama && p.choice.color)
+}
+
 /// Return the actual layout after falling back to the available packages.
-/// Panorama deliberately ignores the color draw, including on fallback.
+/// Panorama ignores the random color ticket, including on fallback.
 pub fn compose(
     folder: &Path,
     width: u32,
@@ -455,11 +515,12 @@ pub fn compose_layers(
     } else {
         pick.scene
     };
-    for scene in std::iter::once(pick.scene)
-        .chain((pick.scene != fallback).then_some(fallback))
-        .chain(SCENES.into_iter().filter(|s| *s != fallback))
+    for scene in (pick.scene != fallback)
+        .then_some(pick.scene)
+        .into_iter()
+        .chain(candidates(fallback))
     {
-        let color = scene != Scene::Panorama && pick.color;
+        let color = pick.color && (scene != Scene::Panorama || preview_panorama_color());
         let alternate = hover.as_deref_mut().filter(|_| !color);
         let paired = alternate.is_some();
         let ok = match scene {
@@ -473,9 +534,16 @@ pub fn compose_layers(
                 }
             }
             Scene::Panorama => {
-                panorama::Panorama::paint(folder, pick.sleigh, w, h, pixels, alternate).is_some()
+                panorama::Panorama::paint(folder, pick.sleigh, w, h, pixels, alternate, color)
+                    .is_some()
             }
-            Scene::Mask | Scene::Crossroads | Scene::Versus | Scene::Smoke => {
+            Scene::Mask
+            | Scene::MaskFloor
+            | Scene::MaskFloorGoro
+            | Scene::Hat
+            | Scene::Crossroads
+            | Scene::Versus
+            | Scene::Smoke => {
                 studio::render(folder, w, h, Choice { scene, ..pick }, pixels, alternate).is_some()
             }
         };
@@ -540,6 +608,80 @@ mod tests {
     }
 
     #[test]
+    fn six_subjects_share_the_draw_and_only_standing_masks_get_rare_details() {
+        // Count every combination, including the 1% static color draw.
+        let mut subjects = [0; 6];
+        let mut masks = [[0; 2]; 5];
+        let mut roads = [[0; 2]; 4];
+        let mut hats_in_color = 0;
+        for ticket in 0..320_000 * 6 {
+            let p = select(12, 24, ticket);
+            let subject = match p.scene {
+                Scene::MaskFloor | Scene::MaskFloorGoro => Scene::Mask,
+                other => other,
+            };
+            subjects[SCENES.iter().position(|&s| s == subject).unwrap()] += 1;
+            let color = usize::from(p.color);
+            if subject == Scene::Mask {
+                let view = match p.scene {
+                    Scene::Mask => 0,
+                    Scene::MaskFloor => 1 + usize::from(p.bloody),
+                    Scene::MaskFloorGoro => 3 + usize::from(p.bloody),
+                    _ => unreachable!(),
+                };
+                masks[view][color] += 1;
+            }
+            if subject == Scene::Crossroads {
+                roads[usize::from(p.close) * 2 + usize::from(p.rocker)][color] += 1;
+            }
+            if subject == Scene::Hat {
+                hats_in_color += color;
+            }
+            if !matches!(p.scene, Scene::MaskFloor | Scene::MaskFloorGoro) {
+                assert!(!p.bloody);
+            }
+        }
+        assert_eq!(subjects, [320_000; 6]);
+        assert_eq!(hats_in_color, 3200);
+        // First camera, plain upright, blood only, Goro only, both.
+        assert_eq!(
+            masks,
+            [
+                [158_400, 1600],
+                [142_956, 1444],
+                [7524, 76],
+                [7524, 76],
+                [396, 4]
+            ]
+        );
+        assert_eq!(
+            roads,
+            [[150_480, 1520], [7920, 80], [150_480, 1520], [7920, 80]]
+        );
+    }
+
+    #[test]
+    fn unavailable_mask_details_fall_back_without_duplicates_or_extra_draws() {
+        use Scene::*;
+        let order = candidates(MaskFloorGoro).collect::<Vec<_>>();
+        assert_eq!(&order[..3], &[MaskFloorGoro, MaskFloor, Mask]);
+        assert_eq!(candidates(Mask).nth(1), Some(MaskFloor));
+        for first in SCENES.into_iter().chain([MaskFloor, MaskFloorGoro, Versus]) {
+            let mut seen = Vec::new();
+            for scene in candidates(first) {
+                assert!(!seen.contains(&scene));
+                if matches!(scene, Versus | MaskFloorGoro) {
+                    assert_eq!(scene, first);
+                }
+                seen.push(scene);
+            }
+            for required in SCENES.into_iter().chain([MaskFloor]) {
+                assert!(seen.contains(&required));
+            }
+        }
+    }
+
+    #[test]
     fn one_seasonal_choice_with_local_cutoffs() {
         let chances = |m, d| (0..4).filter(|&n| festive(m, d, n)).count();
         for (m, d, expected) in [
@@ -556,21 +698,13 @@ mod tests {
         ] {
             assert_eq!(chances(m, d), expected, "{m}/{d}");
         }
-        for scene in SCENES {
-            let rolls: Vec<_> = (0..16000 * SCENES.len() as u64)
+        for scene in [Scene::Moon, Scene::Panorama] {
+            let rolls = (0..16000 * SCENES.len() as u64)
                 .map(|d| select(12, 24, d))
-                .filter(|p| p.scene == scene)
-                .collect();
-            assert_eq!(rolls.len(), 16000);
-            assert_eq!(rolls.iter().filter(|p| p.sleigh).count(), 8000);
-            assert_eq!(rolls.iter().filter(|p| p.color && p.sleigh).count(), 80);
-            for close in [true, false] {
-                let group: Vec<_> = rolls.iter().filter(|p| p.close == close).collect();
-                assert_eq!(group.len(), 8000);
-                assert_eq!(group.iter().filter(|p| p.rocker).count(), 400);
-                assert_eq!(group.iter().filter(|p| p.color).count(), 80);
-                assert_eq!(group.iter().filter(|p| p.color && p.rocker).count(), 4);
-            }
+                .filter(|p| p.scene == scene);
+            assert_eq!(rolls.clone().count(), 16000);
+            assert_eq!(rolls.clone().filter(|p| p.sleigh).count(), 8000);
+            assert_eq!(rolls.filter(|p| p.color && p.sleigh).count(), 80);
         }
         let first = choice();
         assert!((0..32).all(|_| choice() == first));
@@ -581,11 +715,16 @@ mod tests {
     fn hover_matches_the_same_view_and_never_rerolls_an_effect() {
         let folder = std::env::var_os("MKX_ASSET_DIR").unwrap();
         let folder = Path::new(&folder);
-        for scene in SCENES.into_iter().chain([Scene::Versus]) {
+        for scene in
+            SCENES
+                .into_iter()
+                .chain([Scene::MaskFloor, Scene::MaskFloorGoro, Scene::Versus])
+        {
             let pick = Choice {
                 scene,
                 sleigh: true,
                 rocker: true,
+                bloody: true,
                 close: true,
                 color: false,
             };
@@ -623,7 +762,25 @@ mod tests {
                     ),
                     Some((scene, false))
                 );
-                assert!(first == reveal);
+                if scene == Scene::Hat {
+                    // The static color ticket uses large stains. Revealing an
+                    // initially monochrome hat must keep every small droplet.
+                    assert!(first != reveal);
+                    for (base, rgb) in plain
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(reveal.as_chunks::<3>().0)
+                    {
+                        let [r, g, b] = rgb.map(f32::from);
+                        let gray =
+                            ((0.2126 * r + 0.7152 * g + 0.0722 * b) * 1.12 - 5.).round() as u8;
+                        // The RGB buffer rounds each channel before comparison.
+                        assert!(base.iter().all(|v| v.abs_diff(gray) <= 1));
+                    }
+                } else {
+                    assert!(first == reveal);
+                }
                 assert!(spare.iter().all(|n| *n == 99));
             }
         }
@@ -725,6 +882,33 @@ mod tests {
         };
         // Absent menu package: both choices still have a moon.
         assert_eq!(wide(true, false).0, Some(Scene::Moon));
+        // A missing arena or character pack should leave the two layers
+        // in sync. The rare mask must not change the fallback composition.
+        let layers = |scene, bloody| {
+            let mut first = vec![0; 480 * 270 * 3];
+            let mut second = vec![0; first.len()];
+            let pick = Choice {
+                scene,
+                bloody,
+                sleigh: false,
+                rocker: false,
+                close: false,
+                color: false,
+            };
+            let result = compose_layers(tmp.path(), 480, 270, pick, &mut first, Some(&mut second));
+            assert_eq!(result, Some((Scene::Moon, true)));
+            (first, second)
+        };
+        let expected = layers(Scene::Moon, false);
+        for (requested, rare) in [
+            (Scene::Hat, false),
+            (Scene::MaskFloor, false),
+            (Scene::MaskFloor, true),
+            (Scene::MaskFloorGoro, true),
+        ] {
+            let fallback = layers(requested, rare);
+            assert!(fallback == expected, "incorrect fallback for {requested:?}");
+        }
         let menu = tmp.path().join(COVER);
         let source = Path::new(&folder).join(COVER);
         std::fs::copy(&source, &menu).unwrap();

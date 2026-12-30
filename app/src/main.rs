@@ -14,6 +14,8 @@ mod instance;
 #[cfg(windows)]
 mod ipc;
 #[cfg(windows)]
+mod launch_args;
+#[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod mods;
@@ -46,6 +48,14 @@ mod ui {
 }
 
 #[cfg(windows)]
+fn startup_dialog() -> rfd::MessageDialog {
+    if let Ok(settings) = settings::Settings::load() {
+        settings.language.apply();
+    }
+    rfd::MessageDialog::new().set_title("MKX Hub")
+}
+
+#[cfg(windows)]
 fn main() -> Result<(), slint::PlatformError> {
     settings::Language::System.apply();
     let updating = std::env::args_os()
@@ -69,9 +79,6 @@ fn main() -> Result<(), slint::PlatformError> {
         mods::watch();
         return Ok(());
     }
-    let living_color = std::env::args_os()
-        .nth(1)
-        .is_some_and(|s| s == "--living-color");
     let play = std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == upgrade::PLAY);
@@ -79,28 +86,54 @@ fn main() -> Result<(), slint::PlatformError> {
     let background = std::env::args_os()
         .nth(1)
         .is_some_and(|s| s == startup::ARG || s == upgrade::HIDDEN);
-    let launch = || {
-        let mut args = std::env::args_os().skip(1 + usize::from(living_color));
-        let first = args.next();
-        let path = if background || updated || play {
-            None
+    // Background launches and play handoffs take no user arguments.
+    // An interactive update may restore only the original display switches.
+    let args = if background || play {
+        if std::env::args_os().len() > 2 {
+            Err(launch_args::Issue::Replay)
         } else {
-            first.map(std::path::absolute).transpose()?
-        };
-        if args.next().is_some() {
-            return Err(std::io::Error::other(tr!(
-                "Откройте одну запись за раз.",
-                "Open one replay at a time."
-            )));
+            Ok(launch_args::Options::default())
         }
+    } else {
+        launch_args::parse(std::env::args_os().skip(1 + usize::from(updated))).and_then(|opts| {
+            if updated && opts.replay.is_some() {
+                Err(launch_args::Issue::Replay)
+            } else {
+                Ok(opts)
+            }
+        })
+    };
+    let args = match args {
+        Ok(args) => args,
+        Err(issue) => {
+            startup_dialog()
+                .set_description(launch_args::explain(issue))
+                .show();
+            return Ok(());
+        }
+    };
+    let living_color = args.living_color;
+    let launch = || -> std::io::Result<_> {
+        let path = args.replay.map(std::path::absolute).transpose()?;
         let claim = if play {
             upgrade::claim_after_exit()?
         } else {
             instance::claim(path.as_deref(), background)?
         };
         let Some(pipe) = claim else {
+            if args.scene.is_some() {
+                startup_dialog()
+                    .set_description(tr!(
+                        "Хаб уже запущен. Для смены сцены выйдите через значок рядом с часами и повторите команду.",
+                        "The hub is already running. Exit it from the system tray and run the command again to change scenes."
+                    ))
+                    .show();
+            }
             return Ok(None);
         };
+        if let Some(preview) = args.scene {
+            preview.select();
+        }
         if !storage::prepare(background) {
             return Ok(None);
         }
@@ -130,11 +163,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         Ok(None) => Ok(()),
         Err(e) => {
-            if let Ok(settings) = settings::Settings::load() {
-                settings.language.apply();
-            }
-            rfd::MessageDialog::new()
-                .set_title("MKX Hub")
+            startup_dialog()
                 .set_description(tr!(
                     format,
                     "Не удалось передать запрос лаунчеру. {e}",
@@ -195,6 +224,8 @@ mod app {
 
     #[derive(Default)]
     struct State {
+        #[cfg(feature = "mod-manager")]
+        manager: manager::Controller,
         settings: Settings,
         session_updates: Option<mkx_update::Preferences>,
         desktop: Option<Desktop>,
@@ -202,6 +233,8 @@ mod app {
         helper: Option<std::process::Child>,
         saw_game: bool,
         joint: bool,
+        #[cfg(feature = "mod-manager")]
+        approved_mods: Option<String>,
         game_watch: Option<win::GameWatch>,
         game: Option<GameFolder>,
         library: Option<crate::library::Library>,
@@ -1402,53 +1435,16 @@ mod app {
         });
     }
 
+    mod drops;
+
     fn file_drops(
         ui: &MainWindow,
     ) -> impl FnMut(&slint::Window, &WindowEvent) -> EventResult + 'static {
-        let weak = ui.as_weak();
-        let mut hovered = 0usize;
-        let mut reject_batch = false;
-        move |_, event| {
-            let Some(ui) = weak.upgrade() else {
-                return EventResult::Propagate;
-            };
-            // Windows sends one hover and one drop per file, but one cancellation per drag.
-            match event {
-                WindowEvent::HoveredFile(_) => {
-                    hovered += 1;
-                    reject_batch = hovered > 1;
-                    ui.set_drag_count(hovered.min(2) as i32);
-                }
-                WindowEvent::HoveredFileCancelled => {
-                    hovered = 0;
-                    reject_batch = false;
-                    ui.set_drag_count(0);
-                }
-                WindowEvent::DroppedFile(path) => {
-                    ui.set_drag_count(0);
-                    hovered = hovered.saturating_sub(1);
-                    if reject_batch {
-                        if hovered == 0 {
-                            reject_batch = false;
-                            if ui.get_can_open() {
-                                ui.invoke_notify(
-                                    NoticeKind::Warning,
-                                    tr!(
-                                        "Перетащите одну запись за раз.",
-                                        "Drop one replay at a time."
-                                    )
-                                    .into(),
-                                );
-                            }
-                        }
-                    } else {
-                        preview_file(&ui, path.clone());
-                    }
-                }
-                _ => {}
-            }
-            EventResult::Propagate
-        }
+        drops::handler(ui, |ui, selection| match selection {
+            drops::Selection::Replay(path) => preview_file(ui, path),
+            #[cfg(feature = "mod-manager")]
+            drops::Selection::Mods(paths) => manager::drop_files(ui, paths),
+        })
     }
 
     #[cfg(test)]
@@ -1458,6 +1454,8 @@ mod app {
     mod artwork;
     mod composition;
     mod game_start;
+    #[cfg(feature = "mod-manager")]
+    mod manager;
     mod notices;
     mod opening;
     mod overlay;
@@ -1704,12 +1702,19 @@ mod app {
             );
             return;
         }
-        if s.joint || s.helper.is_some() || ui.get_mods_suspended() {
+        if s.joint
+            || ui.get_group_active()
+            || s.helper.is_some()
+            || ui.get_mods_suspended()
+            || ui.get_manager_active()
+            || ui.get_manager_busy()
+            || ui.get_manager_prompt()
+        {
             ui.invoke_notify(
                 NoticeKind::Warning,
                 tr!(
-                    "Дождитесь возврата модов перед сменой папки.",
-                    "Wait for mods to be restored before changing the folder."
+                    "Дождитесь завершения операции и отключите моды перед сменой папки.",
+                    "Finish the current operation and disable mods before changing the folder."
                 )
                 .into(),
             );
@@ -1751,9 +1756,13 @@ mod app {
             },
             message.into(),
         );
+        #[cfg(feature = "mod-manager")]
+        s.manager.select_game(&game.root);
         set_game(ui, s, Some(game));
         game_start::check(ui, s);
         prepare(ui, s);
+        #[cfg(feature = "mod-manager")]
+        manager::start_discovery(ui, s);
     }
 
     fn mod_failure(ui: &MainWindow, message: String) {
@@ -1761,6 +1770,27 @@ mod app {
             ui.set_mod_backup(dir.to_string_lossy().as_ref().into());
         }
         ui.set_mod_error(message.into());
+    }
+
+    fn set_lab_keys(
+        ui: &MainWindow,
+        keys: Option<mkx_ipc::LabKeys>,
+        overlay: mkx_ipc::OverlaySettings,
+    ) {
+        let Some(keys) = keys else {
+            ui.set_lab_keys(ModelRc::default());
+            return;
+        };
+        let active = keys.overlay(overlay);
+        let mut labels: Vec<SharedString> = keys
+            .playback
+            .into_iter()
+            .chain(keys.hud)
+            .map(|key| mkx_ipc::LabKeys::label(key).into())
+            .collect();
+        labels.push(format!("F{}", active.help).into());
+        labels.push(format!("Ctrl + {}", active.digit).into());
+        ui.set_lab_keys(ModelRc::new(VecModel::from(labels)));
     }
 
     fn activate(ui: &MainWindow, s: &mut State) {
@@ -1771,6 +1801,10 @@ mod app {
             .activate(&settings::data_dir())
             .and_then(|_| desktop.configure(s.settings.recording.filter()))
             .and_then(|_| {
+                #[cfg(feature = "mod-manager")]
+                if let Some(key) = &s.approved_mods {
+                    desktop.allow_mods(key)?;
+                }
                 if s.joint {
                     desktop.allow_frame_lab()
                 } else {
@@ -1787,6 +1821,12 @@ mod app {
         ui.set_mod_paths(ModelRc::default());
         ui.set_mods_suspended(s.helper.is_some());
         ui.set_frame_lab_active(s.joint);
+        let layout = s
+            .game
+            .as_ref()
+            .filter(|g| s.joint && !mkx_game::mods::native_frame_lab(&g.retail))
+            .map(|g| mkx_ipc::LabKeys::new(mkx_game::mods::frame_lab_keys(&g.retail)));
+        set_lab_keys(ui, layout, s.settings.overlay);
         if let Err(e) = s.settings.write_plugin_path() {
             ui.invoke_notify(
                 NoticeKind::Warning,
@@ -1813,7 +1853,14 @@ mod app {
         ui.set_mods_suspended(false);
         ui.set_choosing_lab(false);
         s.joint = false;
+        #[cfg(feature = "mod-manager")]
+        {
+            s.approved_mods = None;
+            ui.set_mod_group(false);
+            ui.set_group_active(false);
+        }
         ui.set_frame_lab_active(false);
+        ui.set_lab_keys(ModelRc::default());
         ui.set_mods_restored(false);
         s.pending = Default::default();
         let Some(desktop) = s.desktop.as_mut() else {
@@ -1847,6 +1894,10 @@ mod app {
             s.desktop.take();
             return;
         }
+        #[cfg(feature = "mod-manager")]
+        if manager::defer_connection(ui, &mut s.manager) {
+            return;
+        }
         if game.build.is_some() {
             let plugin = connection::active_plugin(&app);
             match connection::refresh_module(&game.retail, &plugin) {
@@ -1864,7 +1915,11 @@ mod app {
         match mods::scan(&game.retail, &app) {
             Err(e) => {
                 log!("mod check failed");
-                ui.set_mod_error(e.into());
+                if ui.get_manager_enabled() {
+                    ui.invoke_notify(NoticeKind::Warning, e.into());
+                } else {
+                    ui.set_mod_error(e.into());
+                }
             }
             Ok(review) if review.files.is_empty() => {
                 mkx_log::environment::mod_count(Some(0));
@@ -1874,6 +1929,8 @@ mod app {
             }
             Ok(review) => {
                 let items = &review.files;
+                #[cfg(feature = "mod-manager")]
+                ui.set_mod_group(review.group.is_some());
                 ui.set_mods_need_loader(review.needs_loader);
                 ui.set_frame_lab_detected(review.frame_lab);
                 mkx_log::environment::mod_count(Some(items.len()));
@@ -1881,9 +1938,23 @@ mod app {
                 log!("mod confirmation required count={}", items.len());
                 let paths: Vec<SharedString> = items
                     .iter()
-                    .map(|m| m.path.display().to_string().into())
+                    .map(|m| {
+                        #[cfg(feature = "mod-manager")]
+                        if review.group.is_some() {
+                            return manager::label(m);
+                        }
+                        m.path.display().to_string().into()
+                    })
                     .collect();
-                ui.set_mod_paths(ModelRc::new(VecModel::from(paths)));
+                // The manager owns preflight for both Play and Watch, including
+                // skins without ASIs. A pending session never moves files.
+                if ui.get_manager_enabled() {
+                    if ui.get_connected() && !review.needs_loader {
+                        ui.set_mod_paths(ModelRc::new(VecModel::from(paths)));
+                    }
+                } else {
+                    ui.set_mod_paths(ModelRc::new(VecModel::from(paths)));
+                }
                 s.pending = review;
                 if game.build.is_none() {
                     ui.set_mod_error(
@@ -1914,11 +1985,11 @@ mod app {
             }
             ui.set_local_dump(false);
         }
-        if state.helper.is_some() || state.joint {
+        if state.helper.is_some() || state.joint || ui.get_group_active() {
             if running {
                 state.saw_game = true;
             } else if state.saw_game {
-                let was_joint = state.joint;
+                let was_joint = state.joint || ui.get_group_active();
                 state.saw_game = false;
                 if let Some(d) = state.desktop.as_mut() {
                     d.pause();
@@ -1955,6 +2026,43 @@ mod app {
 
     // Keep the original file path, even if the library changes during the prompt.
     fn choose_lab(ui: &MainWindow, replay: Option<PathBuf>) -> bool {
+        #[cfg(feature = "mod-manager")]
+        if ui.get_manager_enabled()
+            && !ui.get_game_running()
+            && !ui.get_asset_dir().is_empty()
+            && ui.get_session_owner()
+        {
+            if ui.get_manager_busy() || ui.get_manager_recovery() || ui.get_manager_prompt() {
+                return true;
+            }
+            let weak = ui.as_weak();
+            let request = RefCell::new(Some(replay));
+            ui.on_resume_lab(move |accepted| {
+                let Some(replay) = request.take() else { return };
+                let Some(ui) = weak.upgrade() else { return };
+                if !accepted || ui.get_game_running() || !matches!(win::checked_pid(), Ok(None)) {
+                    return;
+                }
+                if let Some(path) = replay {
+                    if ui.get_can_record() && ui.get_connected() {
+                        playback::queue(&ui, path, None);
+                    } else {
+                        ui.invoke_notify(
+                            NoticeKind::Warning,
+                            tr!(
+                                "Для просмотра включите MKX Hub в разделе «Моды».",
+                                "Enable MKX Hub on the Mods tab to watch replays."
+                            )
+                            .into(),
+                        );
+                    }
+                } else {
+                    launch_checked(&ui);
+                }
+            });
+            ui.invoke_manager_action("preflight".into(), -1);
+            return true;
+        }
         if !ui.get_lab_pending() {
             return false;
         }
@@ -1983,6 +2091,13 @@ mod app {
     // Do not re-enter the update path after a rollback or deferred installation.
     fn launch_once(ui: &MainWindow) {
         if !ui.get_can_play_game() || ui.get_mods_restored() || choose_lab(ui, None) {
+            return;
+        }
+        launch_checked(ui);
+    }
+
+    fn launch_checked(ui: &MainWindow) {
+        if !ui.get_can_play_game() {
             return;
         }
         ui.invoke_clear_launch_error();
@@ -2047,7 +2162,7 @@ mod app {
         ui.set_gpu_at_start(gpu);
         ui.set_gpu_enabled(gpu);
         ui.set_gpu_available(loaded.is_ok());
-        ui.set_living_color(living_color);
+        ui.set_living_color_flag(living_color);
         composition::install(&ui, gpu);
         notices::install(&ui);
         ui.on_scale_mark(scale_mark);
@@ -2184,7 +2299,9 @@ mod app {
         ui.set_overlay_enabled(!settings.overlay.disabled);
         ui.set_overlay_digit(settings.overlay.digit.into());
         show_keys(&ui, &settings);
-        ui.set_home_light_choice(settings.home_light());
+        let home_light = settings.home_light();
+        ui.set_home_light_choice(home_light);
+        ui.set_living_color_ticket(home_light && about::living_color_ticket());
         ui.set_animations(!settings.reduce_motion);
         ui.set_show_sets(!settings.flat_history);
         ui.set_mine_left(settings.mine_left);
@@ -2199,6 +2316,8 @@ mod app {
         profile::install(&ui, &st);
         series::install(&ui, &st, readable);
         game_start::install(&ui, &st);
+        #[cfg(feature = "mod-manager")]
+        manager::install(&ui, &st);
         ui.global::<super::ui::Locale>()
             .on_contains_key(|files, key| contains_key(&files, &key));
         ui.global::<super::ui::Locale>()
@@ -2503,10 +2622,29 @@ mod app {
         let s = st.clone();
         ui.on_review_mods(move || {
             if let Some(ui) = weak.upgrade() {
+                if ui.get_section() == Section::Mods {
+                    ui.set_section(Section::Game);
+                }
                 prepare(&ui, &mut s.borrow_mut());
             }
         });
-        ui.on_exit_launcher(|| {
+        let weak = ui.as_weak();
+        ui.on_exit_launcher(move || {
+            if let Some(ui) = weak.upgrade()
+                && ui.get_manager_enabled()
+                && ui.get_manager_busy()
+            {
+                reveal(&ui);
+                ui.invoke_notify(
+                    NoticeKind::Warning,
+                    tr!(
+                        "Перед выходом дождитесь завершения работы с модами.",
+                        "Wait for mod operations to finish before exiting the hub."
+                    )
+                    .into(),
+                );
+                return;
+            }
             let _ = slint::quit_event_loop();
         });
         let weak = ui.as_weak();
@@ -2527,6 +2665,20 @@ mod app {
             };
             let retail = game.retail.clone();
             let resume = ui.get_choosing_lab();
+            #[cfg(feature = "mod-manager")]
+            if s.pending.group.is_some() && !resume {
+                if !together {
+                    return;
+                }
+                match connection::connect_group(&retail, &settings::exe_dir(), &s.pending) {
+                    Ok(()) => {
+                        refresh_binding(&ui, s.game.as_ref());
+                        prepare(&ui, &mut s);
+                    }
+                    Err(e) => mod_failure(&ui, e),
+                }
+                return;
+            }
             if s.pending.frame_lab && s.pending.files.len() == 1 && !resume {
                 if together || !ui.get_lab_setup() {
                     return;
@@ -2541,11 +2693,13 @@ mod app {
                 return;
             }
             if together {
-                if let Err(e) = mods::joint_session(&retail, &settings::exe_dir(), &s.pending) {
+                let checked = mods::joint_session(&retail, &settings::exe_dir(), &s.pending);
+                if let Err(e) = checked {
                     mod_failure(&ui, e);
                     return;
                 }
-                s.joint = true;
+                s.joint = s.pending.frame_lab;
+                ui.set_group_active(ui.get_mod_group());
                 s.pending = Default::default();
                 activate(&ui, &mut s);
                 refresh_binding(&ui, s.game.as_ref());
@@ -2742,6 +2896,9 @@ mod app {
         let s = st.clone();
         ui.on_bind_key(move |hud, action, key| {
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_frame_lab_active() && slint::Model::row_count(&ui.get_lab_keys()) != 0 {
+                return;
+            }
             let mut state = s.borrow_mut();
             let settings = &mut state.settings;
             match (hud, action) {
@@ -3054,9 +3211,19 @@ mod app {
         let weak = ui.as_weak();
         ui.on_toggle_plugin(move |from_prompt| {
             let Some(ui) = weak.upgrade() else { return };
+            if ui.get_manager_enabled() && (!ui.get_connected() || ui.get_manager_paused()) {
+                ui.set_offer_plugin(false);
+                ui.invoke_manager_action("connect".into(), -1);
+                return;
+            }
             let s = s.borrow();
             let Some(game) = &s.game else { return };
-            if s.desktop.is_none() || !matches!(win::checked_pid(), Ok(None)) {
+            if s.desktop.is_none()
+                || ui.get_manager_busy()
+                || ui.get_manager_active()
+                || ui.get_group_active()
+                || !matches!(win::checked_pid(), Ok(None))
+            {
                 ui.invoke_notify(
                     NoticeKind::Warning,
                     tr!(
@@ -3131,13 +3298,18 @@ mod app {
         let weak = ui.as_weak();
         let s = st.clone();
         ui.on_watch(move |i| {
-            let s = s.borrow();
-            let entries = s.entries.borrow();
-            let Some(e) = series::target(&s, i).map(|k| &entries[k]) else {
-                return;
+            // The launch review can synchronously ask for mutable state.
+            // Copy only the path and release both history borrows first.
+            let path = {
+                let state = s.borrow();
+                let entries = state.entries.borrow();
+                series::target(&state, i)
+                    .and_then(|k| entries.get(k))
+                    .and_then(Entry::path)
+                    .map(Path::to_owned)
             };
-            if let Some(path) = e.path() {
-                play(weak.clone(), path.to_owned());
+            if let Some(path) = path {
+                play(weak.clone(), path);
             }
         });
 
@@ -3177,6 +3349,8 @@ mod app {
             }
 
             if ui.get_session_owner()
+                && !ui.get_manager_active()
+                && !ui.get_manager_paused()
                 && !ui.get_checking_updates()
                 && !ui.get_importing()
                 && ui.get_package_status() == 1
@@ -3676,6 +3850,8 @@ mod app {
             ui.invoke_cancel_watch();
         }
         let mut state = st.borrow_mut();
+        #[cfg(feature = "mod-manager")]
+        manager::shutdown(&mut state);
         state.desktop.take();
         state.helper.take();
         result

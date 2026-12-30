@@ -52,6 +52,7 @@ pub(crate) fn help_number() -> u8 {
 }
 
 pub(crate) fn configure(settings: mkx_ipc::OverlaySettings) {
+    let settings = crate::lab::original().map_or(settings, |l| l.overlay(settings));
     HELP_KEY.store(settings.help.clamp(1, 12), Ordering::Release);
     BINDING.store(
         settings.digit | if settings.disabled { WINDOW } else { 0 },

@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "studio.base",
+  "name": "Base costume",
+  "online": "untested",
+  "version": "1.0",
+  "files": [
+    {
+      "source": "files/Costume.xxx",
+      "target": "Asset/CHAR_Sonya_A.xxx",
+      "action": "replace",
+      "original_sha256": "5fc13a28573bfc119c0bb81f5c1cc87b8b02b6e0797827137324d7abd0bea55d"
+    }
+  ]
+}

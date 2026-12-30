@@ -1,0 +1,32 @@
+[package]
+name = "mkx-mod-manager"
+description = "Local catalog, staging and restoration for MKX mods"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+adler2 = "2"
+xz2 = "0.1.7"
+sha1 = { version = "0.11", default-features = false }
+sha2 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+url = "2.5.9"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(not(windows))'.dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[target.'cfg(windows)'.dependencies]
+mkx-game = { path = "../game" }
+# Reuse the SQLCipher build already linked by the hub.
+mkx-archive = { path = "../archive" }
+rusqlite = { version = "0.44", features = ["modern_sqlite", "sqlcipher", "codec"] }

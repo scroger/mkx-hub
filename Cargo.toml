@@ -7,6 +7,7 @@ members = [
     "crates/ipc",
     "crates/locale",
     "crates/log",
+    "crates/mod-manager",
     "crates/plugin",
     "crates/record",
     "crates/ui",
@@ -14,7 +15,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.0.0-rc.1"
+version = "1.0.0-rc.2"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -39,7 +40,7 @@ codegen-units = 1
 opt-level = 3
 debug = "line-tables-only" # PDBs to symbolicate crash reports; not embedded in the exe
 
-# Keep desktop code within the ZIP budget supported by existing updaters.
-# The in-game plugin retains the workspace release profile.
+# Keep the release within the updater limit of existing clients.
+# The ASI plugin and game-facing crates retain speed optimization.
 [profile.release.package.mkx-hub]
-opt-level = 2
+opt-level = "s"

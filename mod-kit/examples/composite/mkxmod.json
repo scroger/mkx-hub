@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "id": "studio.composite",
+  "name": "Costume and script",
+  "online": "untested",
+  "version": "1.0",
+  "files": [
+    {
+      "source": "files/CHAR_Kitana_B.xxx",
+      "target": "Asset/CHAR_Kitana_B.xxx",
+      "action": "replace"
+    },
+    {
+      "source": "files/CHAR_Kitana_B.mko",
+      "target": "MKScript/CHAR_Kitana_B.mko",
+      "action": "replace"
+    }
+  ]
+}

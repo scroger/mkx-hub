@@ -358,6 +358,16 @@ pub(crate) fn check_files(retail: &Path, plugin: &Path, bound: bool) -> Result<(
         )
         .into());
     }
+    #[cfg(feature = "mod-manager")]
+    if bound
+        && !mkx_game::mods::local_plugins(retail)
+            .map_err(|e| e.to_string())?
+            .is_empty()
+    {
+        // Inspect an existing binding only. The launch still needs a fresh
+        // explicit review matching the ASIs and the loader in this folder.
+        return prepare_checked(retail, plugin, true, true).map(|_| ());
+    }
     prepare(retail, plugin, bound).map(|_| ())
 }
 
@@ -412,7 +422,10 @@ fn prepare_checked(
     })?;
     if confirmed_lab {
         let local = mkx_game::mods::local_plugins(retail).map_err(|e| e.to_string())?;
-        if local.len() != 1 || !mkx_game::mods::frame_lab(retail) {
+        if local.is_empty()
+            || (!cfg!(feature = "mod-manager")
+                && (local.len() != 1 || !mkx_game::mods::frame_lab(retail)))
+        {
             return Err(unverified_binding());
         }
     } else if !(bound
@@ -486,6 +499,22 @@ pub(crate) fn verify_loader(retail: &Path) -> Result<(), String> {
     checked_loader(retail).map(|_| ())
 }
 
+#[cfg(feature = "mod-manager")]
+pub(crate) fn legacy_loader(retail: &Path) -> bool {
+    read_loader(&retail.join("dinput8.dll")).is_ok_and(|f| known_legacy(&f))
+}
+
+#[cfg(feature = "mod-manager")]
+fn known_legacy(mut f: &File) -> bool {
+    let Ok(meta) = f.metadata() else { return false };
+    if !matches!(meta.len(), 236544 | 272896) || marker(f).is_err() {
+        return false;
+    }
+    let mut bytes = vec![0; meta.len() as usize];
+    f.read_exact(&mut bytes).is_ok()
+        && digest(&bytes).is_ok_and(|hash| mkx_game::mods::legacy_loader(meta.len(), &hash))
+}
+
 fn checked_loader(retail: &Path) -> Result<File, String> {
     let f = read_loader(&retail.join("dinput8.dll")).map_err(|_| {
         tr!(
@@ -493,6 +522,10 @@ fn checked_loader(retail: &Path) -> Result<File, String> {
             "Could not read dinput8.dll. Check game integration."
         )
     })?;
+    #[cfg(feature = "mod-manager")]
+    if known_legacy(&f) {
+        return Ok(f);
+    }
     verified(&f)?;
     Ok(f)
 }
@@ -659,6 +692,20 @@ pub(crate) fn change(retail: &Path, plugin: &Path, disconnect: bool) -> Result<(
         return detach(retail, &ini, &config(plugin)?);
     }
     connect(retail, plugin, false)
+}
+
+#[cfg(feature = "mod-manager")]
+pub(crate) fn connect_group(
+    retail: &Path,
+    app: &Path,
+    confirmed: &mods::Review,
+) -> Result<(), String> {
+    let plugin = active_plugin(app);
+    mods::verify_group(retail, app, confirmed)?;
+    sync_module(&source_plugin(&plugin), &plugin)?;
+    let _access = mkx_game::session::claim_game().map_err(|_| unverified_binding())?;
+    mods::verify_group(retail, app, confirmed)?;
+    connect(retail, &plugin, true)
 }
 
 pub(crate) fn connect_lab(
@@ -983,6 +1030,115 @@ mod tests {
             assert!(!retail.join("dinput8.ini").exists());
             fs::remove_file(path).unwrap();
         }
+    }
+
+    #[cfg(feature = "mod-manager")]
+    #[test]
+    #[ignore = "requires local MKXHook ZIP fixtures and verified loader, no running game"]
+    fn reviewed_group_accepts_hook_editions_without_replacing_the_loader() {
+        use mkx_mod_manager as engine;
+        let archives = PathBuf::from(std::env::var_os("MKX_MOD_FIXTURES").unwrap());
+        for (zip, id) in [
+            ("mkxhook.zip", "mkxhook"),
+            ("mkxhook_60only.zip", "mkxhook-60"),
+        ] {
+            let package = archives.join(zip);
+            let before = engine::inspect_zip(&package).unwrap();
+            assert_eq!(before.len(), 1);
+            assert_eq!(before[0].id, id);
+            for bundled in [true, false] {
+                let t = tempfile::tempdir().unwrap();
+                let game = t.path().join("game");
+                let library = t.path().join("library");
+                let app = t.path().join("client");
+                let retail = game.join("Binaries/Retail");
+                fs::create_dir_all(&retail).unwrap();
+                fs::create_dir(&app).unwrap();
+                let plugin = app.join("MKX-Hub.asi");
+                fs::write(&plugin, b"synthetic module").unwrap();
+                assert!(engine::import_reviewed(&package, &library, &[]).is_err());
+                engine::import_reviewed(&package, &library, &before).unwrap();
+                let dll = retail.join("dinput8.dll");
+                let source = if bundled {
+                    PathBuf::from(std::env::var_os("MKX_TEST_LOADER").unwrap())
+                } else {
+                    library
+                        .join("loaders")
+                        .join(format!("{}.dll", before[0].loader.as_ref().unwrap()))
+                };
+                fs::copy(&source, &dll).unwrap();
+                assert_eq!(legacy_loader(&retail), !bundled);
+                engine::enable(&game, &library, id, || true).unwrap();
+                let initial = mods::scan(&retail, &app).unwrap();
+                assert!(initial.group.is_some());
+                assert!(mods::verify_group(&retail, &app, &initial).is_ok());
+                connect(&retail, &plugin, true).unwrap();
+                check_files(&retail, &plugin, true).unwrap();
+                assert_eq!(initial, mods::scan(&retail, &app).unwrap());
+                if bundled {
+                    fs::copy(&source, app.join("Ultimate-ASI-Loader.bin")).unwrap();
+                    fs::remove_file(&dll).unwrap();
+                    assert!(connected(&retail, &plugin));
+                    let repair = mods::scan(&retail, &app).unwrap();
+                    assert!(repair.needs_loader);
+                    mods::verify_group(&retail, &app, &repair).unwrap();
+                    connect(&retail, &plugin, true).unwrap();
+                    verify_loader(&retail).unwrap();
+                    check_files(&retail, &plugin, true).unwrap();
+                }
+                let mut desktop = mkx_game::session::Desktop::reserve().unwrap();
+                desktop.activate(&app).unwrap();
+                desktop.allow_mods(initial.group.as_ref().unwrap()).unwrap();
+                let grant = mkx_game::session::Session::current(&app).unwrap();
+                assert!(grant.matches_mods(&mkx_game::mods::mod_set(&retail).unwrap()));
+                desktop.pause();
+                change(&retail, &plugin, true).unwrap();
+                assert!(retail.join("MKXHook.asi").is_file());
+                engine::restore_all(&game, &library, || true).unwrap();
+                assert!(!retail.join("MKXHook.asi").exists());
+                assert_eq!(fs::read(&source).unwrap(), fs::read(dll).unwrap());
+            }
+        }
+    }
+
+    #[cfg(feature = "mod-manager")]
+    #[test]
+    #[ignore = "requires a verified local loader and no running game"]
+    fn reviewed_group_keeps_files_and_rejects_late_changes() {
+        let (_root, retail, plugin) = fixture();
+        let app = plugin.parent().unwrap();
+        let loader = retail.join("dinput8.dll");
+        fs::copy(std::env::var_os("MKX_TEST_LOADER").unwrap(), &loader).unwrap();
+        let asi = retail.join("MKXHook.asi");
+        fs::write(&asi, b"synthetic data only").unwrap();
+        let first = mods::scan(&retail, app).unwrap();
+        assert!(first.group.is_some());
+        assert!(!first.frame_lab);
+        assert!(mods::verify_group(&retail, app, &first).is_ok());
+        assert!(!connected(&retail, &plugin));
+        connect(&retail, &plugin, true).unwrap();
+        assert!(connected(&retail, &plugin));
+        check_files(&retail, &plugin, true).unwrap();
+        let approved = mods::scan(&retail, app).unwrap();
+        assert_eq!(first, approved);
+        let desktop_dir = tempfile::tempdir().unwrap();
+        let mut desktop = mkx_game::session::Desktop::reserve().unwrap();
+        desktop.activate(desktop_dir.path()).unwrap();
+        desktop
+            .allow_mods(approved.group.as_ref().unwrap())
+            .unwrap();
+        let session = mkx_game::session::Session::current(desktop_dir.path()).unwrap();
+        assert!(session.matches_mods(&mkx_game::mods::mod_set(&retail).unwrap()));
+        assert!(!session.frame_lab());
+        fs::write(retail.join("another.asi"), b"extra data").unwrap();
+        assert!(!session.matches_mods(&mkx_game::mods::mod_set(&retail).unwrap()));
+        assert!(mods::verify_group(&retail, app, &approved).is_err());
+        assert_eq!(fs::read(&asi).unwrap(), b"synthetic data only");
+        desktop.pause();
+        assert!(!session.matches_mods(approved.group.as_ref().unwrap()));
+        change(&retail, &plugin, true).unwrap();
+        assert!(loader.exists() && asi.exists());
+        assert!(!connected(&retail, &plugin));
     }
 
     #[test]

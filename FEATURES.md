@@ -129,13 +129,51 @@ Open **Start → MKX Hub**. To find the files, enter `%LOCALAPPDATA%\MKX Hub` in
 
 On first launch, choose **Copy** to bring over your previous library. The originals stay in place. A separate recordings folder stays in use. For a backup, exit the hub from the system tray and copy the entire `data` folder and any separate replay folder. To uninstall, exit the hub from the system tray and close MKX. Choose **Windows Settings → Apps → Installed apps → MKX Hub → Uninstall** or run `%LOCALAPPDATA%\MKX Hub\app\Uninstall.exe`. Your library stays in place.
 
-You can update directly from beta.2 or beta.3 to RC1. Close MKX. Under **Settings → Application**, select **Automatic**, enable **Beta releases** and select **Check now**. The hub verifies the signed checksums, downloads the app ZIP and checks its contents against the expected hash. Restart the hub after the download finishes. **Notify only** shows a link to the release.
+You can update directly from beta.2, beta.3 or RC1 to RC2. Close MKX. Under **Settings → Application**, select **Automatic**, enable **Beta releases** and select **Check now**. The hub verifies the signed checksums, downloads the app ZIP and checks its contents against the expected hash. Restart the hub after the download finishes. **Notify only** shows a link to the release.
 
 For a first installation, download **Setup.exe**. You can skip the ZIP files. Developers use `-symbols.zip` to investigate crashes.
 
 To test a build from source separately, extract the ZIP you built into an empty, writable folder. Before running it, create an empty `MKX-Hub.test` file next to the EXE. This copy keeps its data in that folder. The game is shared, so close both the game and the hub before switching copies.
 
 **Your online match history won’t carry over if you reinstall Windows or move the hub to another PC.** Keep the `.mkxr` files for replays you want to watch on another PC.
+
+## Mods and skins
+
+Close MKX and drop ZIPs, folders or multiple files on **Mods**, or select **Add…**. To import a folder, open it and choose **Select current folder**. Extract RAR archives first. Drop `.mkxr` replays separately.
+
+If the hub cannot find MKX, install the game in Steam or select **Game settings** and choose the folder. Once the folder is found you can manage mods without signing in to Steam. For recording and the overlay, select **Set up** in the MKX Hub row.
+
+The hub skips verified duplicates. Different versions with distinct files or installation rules stay separate. The package details and launch prompt show the author’s assessment of online play. Without an assessment, the hub shows that online play is untested.
+
+1. Review the components and destinations. Adding a package stores a copy in the library and leaves the game unchanged.
+2. Select **Install**. Plugins need an ASI loader. If another package already uses the same file, disable that package first. Only install code you trust.
+3. Select **Play** or **Watch**. The hub lists the active mods. Disable third-party mods before playing online.
+4. Mods stay installed after you exit the hub. They may also load when you launch MKX from Steam. Recording and the hub overlay need the hub running.
+5. Close the game. Select **Disable** on a package or **Disable mods** for all mods installed by the hub. Disable manual installations individually. The trash icon on the right permanently deletes a disabled library copy after confirmation.
+
+**If you changed files by hand**, open **Mods**. The **Installed** table is above the **Library** table. Scroll each table independently. Installing a mod moves it to Installed. Disabling it puts it back in the library. The hub adds recognized mods to the library. If you removed all the mod files and restored the originals, your library copy stays available. It will only be installed again if you choose to install it.
+
+If some files are missing or you replaced them with a different version, select **Review changes**. Check the list before confirming. The hub keeps files from the other version. For a missing game resource, the hub can restore a verified backup. If the original is missing, provide your own copy or restore the game through Steam.
+
+Deleting the library copy by hand leaves an installed mod in the game. With the installation record and backups intact, use **Review changes** to disable the mod and restore the originals. You will need the mod files to reinstall it. Keep the `mods` folder, including its installation records and backups.
+
+**Rescan game** updates the mod list and checks for missing game files. It compares file sizes and checks the contents of selected files. Your game files stay unchanged. If anything needs attention, the hub suggests a next step. **Rebuild list** restores the list from saved copies.
+
+**Incomplete** means part of the library copy is missing. For a disabled mod, use the trash icon and add the mod again. If the hub finds a complete manual installation of that version, it can save the missing files before disabling it. If the files have changed, select the mod name and keep your own copy separately before adding it again.
+
+When you add a mod without a manifest, the hub creates `mkxmod.json` in its library. The default online status is untested. Review any author requirements before installation and launch. The hub leaves third-party settings unchanged.
+
+The hub uses information from your Steam installation and falls back to its own file list. Before replacing a file, it checks that the original can be restored. You can add a mod before its dependencies are available and install it once they are ready.
+
+Both tables group items under **Mods**, **Skins**, **Arenas**, **Effects**, **Interface**, **Sounds** and **Music**. Empty groups stay hidden. Select a group heading to collapse or expand it. The hub remembers your choice separately for each table until you exit the app. A costume and its separately installable effects each have their own row.
+
+Select a mod name in either table to view details. The author, description and links appear when provided. **Mod page** and **Download** open in your browser. Check the displayed website before following a link.
+
+**Two skins with the same name?** Close MKX. Select a mod name in the table, choose **Rename**, enter a new name and select **Save**. Clear the field and save to restore the original name. This works for mods the hub recognized automatically. The mod files stay unchanged.
+
+Choose **For mod authors → Save examples…** to get offline guides and eight templates.
+
+See the [mkxmod.json author guide and examples](mod-kit/MOD-FORMAT.md). They are packaged separately as `MKX-Hub-vVERSION-ModKit.zip`. Regular ZIPs, files and folders work without a manifest.
 
 ## Settings
 
@@ -145,22 +183,21 @@ Close MKX. Under **Settings → Game → Set up**, choose **Install** or **Conne
 
 **Start the hub with MKX.** Set up game integration first. Enable this option under **Settings → Game** to open the hub in the system tray when you start MKX from Steam. Wait for the connection before starting a match. If the hub is already running, a second window won’t open. The hub stays in the tray when you exit MKX.
 
-This option applies to the selected copy on a local drive. Run Steam, MKX and the hub without administrator privileges. If you move the hub or replace its files, turn the option off and on again. With third-party mods, open the hub first to choose how to launch the game.
+This option applies to the selected copy on a local drive. Run Steam, MKX and the hub without administrator privileges. If you move the hub or replace its files, turn the option off and on again. With third-party mods installed, open the hub first and check the list under **Mods**.
 
-**MKX Frame Lab 1.0.** Install the mod separately. If the hub recognizes it as your only ASI mod, choose **Continue** to connect for the first time. The hub leaves the mod in place and installs its verified loader if needed. The connection stays in place. The game stays closed until you select **Play** or **Watch** and choose a mode for this session.
+### MKX Frame Lab
 
-Launching directly from Steam loads Frame Lab even when the hub is closed. Hub features are inactive in that case. For online play, launch MKX from the hub without Frame Lab.
+Frame Lab is a separate download. Close MKX, open **Mods** and install one version of Frame Lab. Select **Play** or **Watch**. The hub lists the mods that will load. Your selection stays in place for the next launch.
 
-To see frame data, start MKX from the hub with Frame Lab. Open a replay from the hub’s match history or the game’s recent matches. With the standard mod, the side panels appear after its first measurements.
+**Before playing online**, close MKX, select **Disable** next to Frame Lab and restart the game. Entering the online menu keeps the mod active. Launching from Steam can load it even when the hub is closed.
 
-- **With Frame Lab** for practice and replays. With the standard mod, the hub displays measurements from its log. If F5, F6 or F8 trigger two actions, reassign them in the hub. A compatible experimental core supports the mod’s panel, hitboxes and player selection with F10. Hold Shift for experimental core shortcuts that overlap with hub keys. Press F1 to see the current shortcuts.
-- **Without Frame Lab** for online play. Close MKX, leave the hub open, select Play and choose this mode. The hub temporarily moves `MKXFrameLab.asi` and restores it when you quit the game. Your mod settings stay in place.
+**Original Frame Lab 1.0.** Start MKX from the hub with the mod installed. Open a replay from the hub’s match history or the game’s recent matches. The side panels appear after the mod takes its first measurements.
 
-Entering the online menu does not unload the mod. Launching directly from Steam skips the prompt.
+Hold **Shift** and use the top number row. **1–3** control speed, **4** pauses or resumes a replay and **5** advances one frame while paused. **6–8** switch frame data modes and **9** toggles the background. Speed and frame data controls are also available in practice. If you changed the mod’s keys, check the shortcuts in Settings or Help (**F1**).
 
-**If you have ASI mods but no loader**, close MKX and check the file list. Select **Connect for this session** to temporarily disable the mods and install the included loader. The hub removes the temporary loader and restores the mods when MKX closes. If you skip the game, exit the hub from the system tray. Selecting **Exit** in the confirmation window leaves your files untouched. The hub and game must be on the same drive.
+**Replay edition.** A compatible core supports the mod’s panel, hitboxes and player selection with **F10**. If the hub already uses a key, hold **Shift** for the mod command.
 
-If a verified loader is already installed, check the mod list. **Continue without mods** temporarily moves the listed ASI files to `backups/mods` next to the hub. The game and hub must be on the same drive. Mods return when you close the game. If you never started the game, exit the hub from the system tray. After a crash, reopen the hub from the same folder. Wait for mods to return before moving the hub.
+### Disconnecting the hub
 
 If you use the ZIP version, close MKX, select **Disconnect** and turn off automatic startup before deleting its folder. To remove an installed copy, use Windows Settings.
 

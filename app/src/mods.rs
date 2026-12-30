@@ -20,11 +20,11 @@ use mkx_game::mods::{DIRS, check_libraries, local_plugins};
 const JOURNAL: &str = "pending.json";
 const MAX_JOURNAL_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Item {
     pub(crate) path: PathBuf,
-    hash: String,
+    pub(crate) hash: String,
     volume: u32,
     id: u64,
 }
@@ -38,11 +38,13 @@ struct Plan {
     temporary: Option<String>,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Review {
     pub(crate) files: Vec<Item>,
     pub(crate) needs_loader: bool,
     pub(crate) frame_lab: bool,
+    #[cfg(feature = "mod-manager")]
+    pub(crate) group: Option<String>,
 }
 
 // Reject ambiguous names before moving anything. The very same plan must
@@ -214,6 +216,19 @@ pub(crate) fn joint_session(retail: &Path, app: &Path, confirmed: &Review) -> Re
     Ok(())
 }
 
+#[cfg(feature = "mod-manager")]
+pub(crate) fn verify_group(retail: &Path, app: &Path, confirmed: &Review) -> Result<()> {
+    idle()?;
+    if confirmed.group.is_none() || confirmed.files.is_empty() || scan(retail, app)? != *confirmed {
+        return Err(tr!(
+            "Набор модов изменился. Проверьте папку игры ещё раз.",
+            "The mod list changed. Rescan the game folder."
+        )
+        .into());
+    }
+    idle()
+}
+
 pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Review> {
     plain(retail)?;
     let mut files = vec![];
@@ -238,9 +253,22 @@ pub(crate) fn scan(retail: &Path, app: &Path) -> Result<Review> {
         }
     } else if !files.is_empty() {
         check_location(app, retail)?;
-        connection::check_temporary(retail, &connection::active_plugin(app))?;
+        let plugin = connection::active_plugin(app);
+        // Only the manager can reconnect a reviewed group to an existing
+        // binding. A different INI must still fail the empty-slot check.
+        if !cfg!(feature = "mod-manager") || !connection::connected(retail, &plugin) {
+            connection::check_temporary(retail, &plugin)?;
+        }
     }
     Ok(Review {
+        #[cfg(feature = "mod-manager")]
+        group: if files.is_empty()
+            || (files.len() == 1 && frame_lab && (missing || !connection::legacy_loader(retail)))
+        {
+            None
+        } else {
+            Some(mkx_game::mods::mod_set(retail).map_err(error)?)
+        },
         frame_lab,
         needs_loader: missing && !files.is_empty(),
         files,

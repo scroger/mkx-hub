@@ -139,6 +139,18 @@ impl Session {
         present(&self.name("frame-lab")) && Self::active(self.id.to_le_bytes())
     }
 
+    #[cfg(feature = "mod-manager")]
+    pub fn reviewed_mods(self) -> bool {
+        present(&self.name("mods"))
+    }
+
+    #[cfg(feature = "mod-manager")]
+    pub fn matches_mods(self, fingerprint: &str) -> bool {
+        self.reviewed_mods()
+            && present(&self.name(&format!("mods.{fingerprint}")))
+            && Self::active(self.id.to_le_bytes())
+    }
+
     pub fn dumps_allowed(self) -> bool {
         present(&self.name("active")) && present(&self.name("local-dump"))
     }
@@ -194,6 +206,8 @@ pub struct Desktop {
     active: Option<OwnedHandle>,
     dumps: Option<OwnedHandle>,
     lab: Option<OwnedHandle>,
+    #[cfg(feature = "mod-manager")]
+    reviewed: Option<(OwnedHandle, OwnedHandle)>,
     dir: PathBuf,
     // Paired lifetime: the timestamped grant protects publication, the
     // session-scoped signal reflects changes before the next profile poll.
@@ -217,6 +231,8 @@ impl Desktop {
             active: None,
             dumps: None,
             lab: None,
+            #[cfg(feature = "mod-manager")]
+            reviewed: None,
             dir: PathBuf::new(),
             permissions: [None, None],
         })
@@ -231,10 +247,29 @@ impl Desktop {
     }
 
     pub fn pause(&mut self) {
+        #[cfg(feature = "mod-manager")]
+        {
+            self.reviewed = None;
+        }
         self.lab = None;
         self.dumps = None;
         self.active = None;
         self.permissions = [None, None];
+    }
+
+    #[cfg(feature = "mod-manager")]
+    pub fn allow_mods(&mut self, fingerprint: &str) -> io::Result<()> {
+        if self.active.is_none()
+            || fingerprint.len() != 64
+            || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.reviewed = Some((
+            claim(&self.session.name("mods"))?,
+            claim(&self.session.name(&format!("mods.{fingerprint}")))?,
+        ));
+        Ok(())
     }
 
     pub fn activate(&mut self, dir: &Path) -> io::Result<()> {
@@ -372,6 +407,15 @@ mod tests {
         assert!(before.observation(dir).is_none());
         let disabled = start();
         let (id, tick) = disabled.observation(dir).unwrap();
+        #[cfg(feature = "mod-manager")]
+        {
+            let session = Session::current(dir).unwrap();
+            assert!(!session.reviewed_mods());
+            assert!(desktop.allow_mods("").is_err());
+            desktop.allow_mods(&"a".repeat(64)).unwrap();
+            assert!(session.matches_mods(&"a".repeat(64)));
+            assert!(!session.matches_mods(&"b".repeat(64)));
+        }
         assert!(Session::current(dir).unwrap().accepts(id, tick));
         desktop.configure(Some(false)).unwrap();
         assert_eq!(disabled.observation(dir), Some((id, tick)));
@@ -383,6 +427,8 @@ mod tests {
         assert!(Session::current(dir).is_none());
         let mut next = Desktop::reserve().unwrap();
         next.activate(dir).unwrap();
+        #[cfg(feature = "mod-manager")]
+        assert!(!Session::current(dir).unwrap().reviewed_mods());
         assert!(!Session::active(id));
         assert!(disabled.observation(dir).is_none());
         assert!(!Session::current(dir).unwrap().accepts(id, tick));

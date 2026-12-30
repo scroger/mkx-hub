@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] — 2026-12-30
+
+### Highlights
+
+- Install and disable mods and skins on the Mods tab. Drop a ZIP, folder or files into the hub to add them to your library.
+- The hub warns about conflicts and backs up original files. Disabling a mod restores those files.
+- The hub lists active mods before MKX starts. Mods stay installed after you close the hub.
+
+### Mod library
+
+- Installed mods and the library appear in separate tables. Both tables have collapsible groups for mods, skins, arenas, effects, interface, sounds and music.
+- The hub skips duplicates and detects manual installations and removals. You can rename mods that came without a manifest.
+- The hub checks dependencies before installation. The launch dialog shows mod requirements and the authors’ notes on online play.
+- The hub checks local Steam data first when verifying original files. If Rescan game finds a problem, the hub suggests how to fix it.
+- Switch Frame Lab versions in your library. With the original Frame Lab 1.0, Help and Settings show shortcuts for replays and frame data.
+
+### For mod authors
+
+- The `mkxmod.json` manifest can specify installation steps, dependencies, compatibility, author, description and links. The hub creates a manifest in the library for mods that lack one.
+- Guides and eight templates are available in the hub and as a separate ModKit archive.
+
 ## [1.0.0-rc.1] — 2026-12-27
 
 ### Highlights

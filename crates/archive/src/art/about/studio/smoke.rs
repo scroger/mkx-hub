@@ -152,7 +152,7 @@ impl Scene {
             return Finish {
                 normal,
                 base: gray(grain * strength),
-                emission: V(181., 117., 302.) * glow * if h.part == 10 { 2.35 } else { 1. },
+                emission: V(401., 23., 14.) * glow * if h.part == 10 { 2.15 } else { 1. },
                 metal: 0.74,
                 gloss: if h.part == 11 {
                     115.
@@ -253,15 +253,15 @@ impl Scene {
             let depth = unit((delta.dot(ray) - 143. * 0.99) / (143. * 0.95));
             let mut color = self.lit(ctx, &h, ray);
             if h.part == 10 {
-                // Violet glow around the two apertures of the visor.
+                // Red glow around the two apertures of the visor.
                 let edge = h.point - V(-67.7838, -10.7105, 13.5344);
                 let axis = V(0.143, -0.087, 0.986);
                 let offset = edge.dot(axis);
                 let r = edge - axis * offset;
                 let glow = (-0.38 * (offset.abs() - 3.4).powi(2)).exp();
                 color = color
-                    + V(34., 16., 75.) * (glow * (-0.41 * r.dot(r)).exp())
-                    + V(23., 14., 55.) * (glow * (-0.09 * r.dot(r)).exp());
+                    + V(109., 4., 1.) * (glow * (-0.41 * r.dot(r)).exp())
+                    + V(68., 2., 2.) * (glow * (-0.09 * r.dot(r)).exp());
             }
             (color, depth)
         } else {

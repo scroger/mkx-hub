@@ -155,6 +155,11 @@ fn show_recovery(dir: &Path) {
 fn start(exe: &Path, version: &str, token: &str, background: bool) -> bool {
     let mut command = Command::new(exe);
     command.arg(if background { HIDDEN } else { START });
+    if !background {
+        command.args(crate::launch_args::display_switches(
+            std::env::args_os().skip(1).collect(),
+        ));
+    }
     supervise(&mut command, version, token, Duration::from_secs(30))
 }
 

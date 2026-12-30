@@ -203,7 +203,14 @@ impl Stage {
                 } else {
                     let grey = rgb.dot(V(0.2126, 0.7152, 0.0722));
                     let value = if self.smoke {
-                        grey * 1.1445 - 6.375
+                        // Red emitters otherwise lose most of their contrast
+                        // when the hover layer is desaturated.
+                        let emitter = if hit.is_some_and(|h| matches!(h.part, 9..=11)) {
+                            (rgb.0 - 1.75 * rgb.1.max(rgb.2)).max(0.) * 0.39
+                        } else {
+                            0.
+                        };
+                        grey * 1.1445 - 6.375 + emitter
                     } else {
                         grey * 1.02
                     };

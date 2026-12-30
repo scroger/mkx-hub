@@ -16,7 +16,13 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = ["mod-manager"]
+mod-manager = ["dep:mkx-mod-manager", "mkx-game/mod-manager", "dep:windows-core", "windows/Win32_UI_Shell", "windows/Win32_UI_Shell_Common", "windows/Win32_UI_Input_KeyboardAndMouse"]
+
 [target.'cfg(windows)'.dependencies]
+windows-core = { version = "0.101", optional = true }
+mkx-mod-manager = { path = "../crates/mod-manager", optional = true }
 mkx-archive = { path = "../crates/archive" }
 mkx-ui = { path = "../crates/ui" }
 mkx-update = { path = "../crates/update" }

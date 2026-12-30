@@ -360,14 +360,27 @@ fn start(module: usize) {
     if mkx_game::mods::check_libraries(retail).is_err() {
         return;
     }
-    if joint {
+    #[cfg(feature = "mod-manager")]
+    let approved_group = approval.reviewed_mods();
+    #[cfg(not(feature = "mod-manager"))]
+    let approved_group = false;
+    if approved_group {
+        #[cfg(feature = "mod-manager")]
+        if !mkx_game::mods::mod_set(retail).is_ok_and(|set| approval.matches_mods(&set))
+            || (joint && !mkx_game::mods::frame_lab(retail))
+        {
+            return;
+        }
+    } else if joint {
         if !mkx_game::mods::only_frame_lab(retail, mkx_log::loader::SIZE, mkx_log::loader::SHA256) {
             return;
         }
-        #[cfg(feature = "in-game-overlay")]
-        crate::lab::init(retail, approval);
     } else if !mkx_game::mods::local_plugins(retail).is_ok_and(|plugins| plugins.is_empty()) {
         return;
+    }
+    #[cfg(feature = "in-game-overlay")]
+    if joint {
+        crate::lab::init(retail, approval);
     }
     let Ok(owner) = session::claim_game() else {
         return;

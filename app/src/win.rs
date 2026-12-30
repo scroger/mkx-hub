@@ -430,6 +430,11 @@ pub(crate) fn open_form(url: &str) -> bool {
         && shell_open(url) > 32
 }
 
+#[cfg(feature = "mod-manager")]
+pub(crate) fn open_mod_link(address: &str) -> bool {
+    mkx_mod_manager::package::web_link(address).is_some_and(|url| shell_open(url.as_str()) > 32)
+}
+
 fn shell_open(url: &str) -> isize {
     let url = wide(url);
     let open = wide("open");

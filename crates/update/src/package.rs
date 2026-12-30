@@ -21,7 +21,7 @@ const FILES: [&str; 7] = [
     "Ultimate-ASI-Loader.bin",
 ];
 const MIB: u64 = 1024 * 1024;
-const MAX_BINARIES: u64 = 37 * MIB;
+const MAX_BINARIES: u64 = 42 * MIB;
 const MAX_ZIP: u64 = MAX_BINARIES + 2 * MIB;
 const MAX_SETUP: u64 = 50 * MIB;
 const MAX_TEXT: u64 = 512 * 1024;
