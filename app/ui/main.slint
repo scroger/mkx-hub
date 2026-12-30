@@ -298,13 +298,14 @@ export component MainWindow inherits Window {
         : root.settings-warning != "" && !root.settings-hidden ? Alert.settings
         : root.toast-text != "" && root.notice-kind == NoticeKind.warning ? Alert.queued
         : !root.progress-hidden && (root.opening || root.saving || root.importing) ? Alert.progress
-        : !root.mods-hidden && (root.mods-restored || root.mods-suspended || root.frame-lab-active) ? Alert.mods
+        : !root.mods-hidden && (root.mods-suspended || root.frame-lab-active) ? Alert.mods
         : root.section == Section.archive && root.filter-error != "" && !root.filter-hidden ? Alert.filter
         : root.section == Section.archive && root.hidden-import && !root.import-hidden ? Alert.hidden
         : root.section == Section.archive && root.restoring && !root.import-hidden ? Alert.restore
         : root.toast-text != "" ? Alert.queued
+        : root.release-ready && !root.update-hidden && (!root.checking-updates || root.downloading) ? Alert.update
+        : !root.mods-hidden && root.mods-restored ? Alert.mods
         : root.unavailable-selection && !root.connection-hidden ? Alert.connection
-        : root.section == Section.game && root.release-ready && !root.game-running && !root.update-hidden ? Alert.update
         : Alert.none;
     property <bool> has-action: root.alert == Alert.queued ? root.notice-action != NoticeAction.none
         : root.alert == Alert.mods ? root.mods-restored
@@ -335,7 +336,7 @@ export component MainWindow inherits Window {
             ? root.manager-enabled ? Locale.text("При запуске MKX вы сможете выбрать, какие моды оставить.", "Choose which mods to keep when you launch MKX.")
             : Locale.text("Моды восстановлены. Для подключения к игре отключите их снова.", "Mods restored. Disable them again to reconnect to the game.")
             : root.mods-return)
-        : root.alert == Alert.update ? (root.package-status == 1 ? Locale.text("Готова к установке версия ", "Ready to install version ") : Locale.text("Доступна версия ", "Version available ")) + root.release-version
+        : root.alert == Alert.update ? root.update-message
         : root.copy-failed ? root.copy-error : root.toast-text;
     property <length> floating-width: root.section == Section.game ? min(Theme.notice-width, (root.width - Theme.action-width) / 2 - Theme.outer-gap - Theme.gap) : Theme.notice-width;
     property <int> ticks;
@@ -604,6 +605,25 @@ export component MainWindow inherits Window {
     in property <bool> overlay-enabled;
     in property <int> overlay-digit: 1;
     in property <int> help-key;
+    in property <bool> relay-readable;
+    in property <bool> relay-enabled;
+    in property <bool> relay-hosts;
+    in property <string> relay-first;
+    in property <int> relay-index;
+    in property <string> relay-address;
+    in property <string> relay-custom;
+    in-out property <bool> relay-editing;
+    in-out property <bool> relay-invalid;
+    in-out property <string> relay-draft;
+    out property <bool> relay-editable: root.relay-readable && root.session-owner
+        && !root.game-running && !root.game-starting && !root.switching && !root.manager-busy;
+    out property <bool> relay-can-enable: root.relay-address != "" && root.connected
+        && !root.manager-paused && root.binding-error == "" && !root.relay-editing;
+    callback toggle-relay(bool);
+    callback choose-relay(int);
+    changed relay-editable => {
+        if !root.relay-editable { root.relay-editing = false; root.relay-invalid = false; }
+    }
     in property <bool> smooth;
     in property <bool> local-dump;
     in property <bool> updates-readonly;
@@ -616,9 +636,17 @@ export component MainWindow inherits Window {
     in property <bool> checking-updates;
     in property <bool> downloading;
     in property <int> package-status;
-    property <string> package-hint: root.package-status == 1 ? Locale.text("Файлы проверены. Установка перед игрой или при перезапуске лаунчера.","Files verified. Installs before playing or on launcher restart.")
-        : root.package-status == 2 ? Locale.text("Не удалось загрузить или проверить файлы.","Download or verification failed.")
-        : root.package-status == 3 ? Locale.text("Нет доступа к папке. Только уведомления.","Folder unavailable. Notifications only.") : "";
+    property <string> package-hint: root.package-status == 1
+        ? Locale.text("Обновление установится автоматически перед запуском MKX или при перезапуске хаба.", "The update will install automatically before MKX starts or when you restart the hub.")
+        : root.package-status == 2 ? Locale.text("Не удалось скачать или проверить файлы. Откройте страницу выпуска.", "Download or verification failed. Open the release page.")
+        : root.package-status == 3 ? Locale.text("Нет доступа к папке. Доступна ручная установка.", "The folder is read-only. Install the update manually.")
+        : root.package-status == 4 ? Locale.text("После выхода из MKX хаб скачает обновление для автоматической установки.", "After you exit MKX, the hub will download the update for automatic installation.") : "";
+    out property <string> update-message: Locale.text("Вышла версия ", "Version ") + root.release-version
+        + Locale.text(".", " is available.")
+        + (root.downloading ? Locale.text(" Скачиваем файлы для автоматической установки.", " Downloading files for automatic installation.")
+            : root.update-save-failed && root.update-mode == 0 ? Locale.text(" Не удалось сохранить настройки. Откройте страницу выпуска.", " Settings could not be saved. Open the release page.")
+            : root.package-hint != "" ? " " + root.package-hint : "");
+    out property <bool> update-visible: root.alert == Alert.update;
     in property <bool> update-save-failed;
     in property <string> last-check;
     in property <string> release-version;
@@ -631,7 +659,7 @@ export component MainWindow inherits Window {
         : root.update-mode == 2 ? Locale.text("Проверка отключена.","Checks disabled.")
         : root.downloading ? Locale.text("Загружаю и проверяю файлы…","Downloading and verifying…")
         : root.checking-updates ? Locale.text("Проверяю GitHub…","Checking GitHub…")
-        : root.game-running || root.game-starting ? Locale.text("Проверка доступна после выхода из игры.","Checks resume when the game closes.")
+        : root.game-running || root.game-starting ? Locale.text("Проверить вручную можно после выхода из MKX.","Exit MKX to check manually.")
         : root.update-status == 0 ? Locale.text("Проверок пока не было.","No checks yet.")
         : root.last-check + " · " + (root.update-status == 1 ? Locale.text("Не удалось проверить","Check failed")
         : root.update-status == 2 ? Locale.text("Новых версий нет","Up to date")
@@ -1075,6 +1103,9 @@ export component MainWindow inherits Window {
         else if root.new-folder != "" { if !root.switching { root.new-folder = ""; } }
         else if root.reviewing { root.dismiss-report(); }
         else if root.reading-notes { root.reading-notes = false; }
+        else if root.section == Section.settings && root.settings-tab == 0 && root.relay-editing {
+            root.relay-editing = false;
+        }
         else if root.set-open { if root.set-layer > 0 {root.set-layer = 0;} else {root.set-open=false;} }
         else if root.section==Section.archive && root.from-trend && !root.suggesting {root.navigate(Section.profile);}
         else if root.section==Section.profile {
@@ -1927,6 +1958,13 @@ export component MainWindow inherits Window {
             content-height: groups.height;
             property <int> tab: root.settings-tab;
             changed tab => { self.content-y = 0px; }
+            // The address editor is the final row of the game tab. Reveal
+            // its error and the hosts hint as well as the focused control.
+            changed content-height => {
+                if root.settings-tab == 0 && root.relay-editing {
+                    self.content-y = min(0px, self.visible-height - self.content-height);
+                }
+            }
             groups := VerticalLayout {
                 width: min(Theme.settings-limit, settings.visible-width - 2 * Theme.outer-gap);
                 x: (settings.visible-width - self.width) / 2;
@@ -2005,6 +2043,95 @@ export component MainWindow inherits Window {
                         available: !root.switching;
                         active: root.smooth;
                         change(on) => { root.set-smooth(on); }
+                    }
+                }
+                if root.settings-tab == 0: SettingsGroup {
+                    title: Locale.text("СЕТЕВАЯ ИГРА", "ONLINE PLAY");
+                    Setting {
+                        row-height: groups.row-height;
+                        action-height: Theme.setting-two-lines;
+                        label: Locale.text("Запасное подключение к WB", "Use a relay for WB services");
+                        toggle: true;
+                        available: root.relay-editable && (root.relay-enabled || root.relay-can-enable);
+                        active: root.relay-enabled;
+                        description: root.game-running || root.game-starting
+                            ? Locale.text("Для изменения закройте MKX.", "Close MKX to make changes.")
+                            : !root.relay-readable || !root.session-owner
+                            ? Locale.text("Настройки недоступны.", "Settings unavailable.")
+                            : root.manager-paused
+                            ? Locale.text("Включите хаб на вкладке «Моды».", "Resume the hub on the Mods tab.")
+                            : !root.connected || root.binding-error != ""
+                            ? Locale.text("Сначала настройте связь с игрой.", "Set up game integration first.")
+                            : root.relay-address == "" ? Locale.text("Укажите IP сервера.", "Enter a server IP address.")
+                            : root.relay-index == 1 ? root.relay-address
+                            : root.relay-enabled
+                            ? Locale.text("MKX будет использовать этот IP.", "MKX will use the selected server.")
+                            : Locale.text("Действуют настройки Windows.", "Windows network settings apply.");
+                        change(on) => { root.toggle-relay(on); }
+                        if root.relay-first != "": SettingButton {
+                            height: Theme.setting-two-lines;
+                            text: Locale.text("Сервер MKX Hub", "MKX Hub server") + "\n" + root.relay-first;
+                            enabled: root.relay-editable;
+                            selected: root.relay-index == 0;
+                            clicked => { root.choose-relay(0); }
+                        }
+                        SettingButton {
+                            width: root.relay-first == "" ? Theme.action-span : Theme.action-width;
+                            height: Theme.setting-two-lines;
+                            text: root.relay-editing ? Locale.text("Отмена", "Cancel") : Locale.text("Свой IP", "Custom IP");
+                            enabled: root.relay-editable;
+                            selected: root.relay-index == 1;
+                            clicked => {
+                                root.relay-draft = root.relay-custom;
+                                root.relay-invalid = false;
+                                root.relay-editing = !root.relay-editing;
+                            }
+                        }
+                    }
+                    if root.relay-editing: Setting {
+                        row-height: groups.row-height;
+                        label: Locale.text("IP своего сервера", "Custom server IP");
+                        highlight: root.relay-invalid;
+                        description: root.relay-invalid
+                            ? Locale.text("Укажите публичный IPv4 без порта.", "Enter a public IPv4 address without a port.")
+                            : Locale.text("Только доверенный сервер. Esc — отмена.", "Use a trusted server. Esc cancels.");
+                        LineEdit {
+                            text <=> root.relay-draft;
+                            field-label: Locale.text("IP своего сервера", "Custom server IP");
+                            placeholder-text: "IPv4";
+                            init => { self.focus(); }
+                            edited(value) => { root.relay-invalid = false; }
+                            key-pressed(event) => {
+                                if event.text == Key.Return {
+                                    root.choose-relay(1);
+                                    return accept;
+                                }
+                                if event.text == Key.Escape {
+                                    root.relay-editing = false;
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        SettingButton {
+                            enabled: root.relay-editable && root.relay-draft != "";
+                            text: Locale.text("Сохранить", "Save");
+                            clicked => { root.choose-relay(1); }
+                        }
+                    }
+                    if root.connected && !root.manager-paused && root.binding-error == "" && !root.game-running && !root.game-starting: Text {
+                        color: Theme.secondary;
+                        font-size: Theme.caption-size;
+                        wrap: word-wrap;
+                        height: self.preferred-height + Theme.hint-gap;
+                        text: Locale.text("Для входа в сеть и доступа к комнатам. Бои идут через Steam.", "For signing in and joining rooms. Matches use Steam.");
+                    }
+                    if root.relay-hosts: Text {
+                        color: Theme.secondary;
+                        font-size: Theme.caption-size;
+                        wrap: word-wrap;
+                        height: self.preferred-height + Theme.hint-gap;
+                        text: Locale.text("В hosts уже есть адреса WB. Они останутся после отключения.", "Your existing WB entries in hosts will still apply when the relay is off.");
                     }
                 }
                 if root.settings-tab == 1: SettingsGroup {
@@ -2203,8 +2330,8 @@ export component MainWindow inherits Window {
                         description: root.updates-readonly ? root.temporary-update-hint
                             : !root.updates-confirmed ? Locale.text("До выбора режима запросов к GitHub нет.", "No requests to GitHub until you choose a mode.")
                             : root.update-mode == 2 ? Locale.text("Без запросов к GitHub.","No requests to GitHub.")
-                            : root.update-mode == 1 ? Locale.text("Только проверка версий на GitHub.","Check GitHub without downloading files.")
-                            : Locale.text("Установка перед игрой или при перезапуске лаунчера.","Install before playing or when restarting the launcher.");
+                            : root.update-mode == 1 ? Locale.text("При запуске хаб проверит версию на GitHub.","Check GitHub at startup without downloading files.")
+                            : Locale.text("Проверка при запуске. Установка перед игрой или при перезапуске хаба.","Checks at startup. Installs before playing or on restart.");
                         for choice[i] in root.update-choices: SettingButton {
                             width: (Theme.action-span - 2 * Theme.option-gap) / 3;
                             text: choice;
@@ -2708,8 +2835,8 @@ export component MainWindow inherits Window {
                     Text {
                         property <int> mode: initial-mode.current-index + (root.updates-readonly ? 1 : 0);
                         text: self.mode == 2 ? Locale.text("Запросов к GitHub не будет.", "No requests will be sent to GitHub.")
-                            : self.mode == 1 ? Locale.text("Лаунчер сообщит о новых версиях на GitHub, но не будет скачивать обновления.", "Check GitHub and notify me without downloading updates.")
-                            : Locale.text("Лаунчер скачает обновление с GitHub и установит его перед запуском игры или при перезапуске лаунчера.", "The launcher downloads updates from GitHub and installs them before the game starts or when the launcher restarts.");
+                            : self.mode == 1 ? Locale.text("При запуске хаб сообщит о новой версии. Скачивать файлы он не будет.", "Check GitHub at startup and notify me without downloading updates.")
+                            : Locale.text("При запуске хаб проверит обновления на GitHub и скачает новую версию. Установка начнётся перед игрой или при перезапуске хаба.", "At startup, the hub checks GitHub and downloads new versions. Updates install before you play or when you restart the hub.");
                         wrap: word-wrap;
                         color: Theme.secondary;
                     }

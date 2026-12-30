@@ -457,8 +457,12 @@ fn run(data_dir: &std::path::Path, exe: &std::path::Path, owner: OwnedHandle) {
     let mut issues = StartupIssues::default();
     BASE.store(base, Ordering::Relaxed);
 
-    if std::fs::read(data_dir.join("settings.json")).is_ok_and(|json| mkx_ipc::smooth_scenes(&json))
-    {
+    let settings = std::fs::read(data_dir.join("settings.json")).ok();
+    if let Some(json) = &settings {
+        // SAFETY: the exact supported game build and session were checked above.
+        unsafe { crate::relay::start(base, json) };
+    }
+    if settings.as_deref().is_some_and(mkx_ipc::smooth_scenes) {
         // SAFETY: startup of the supported game, after build and session validation.
         match unsafe { hook::smooth_scenes(base) } {
             Ok(()) => log!("60 FPS menus and cinematics enabled"),

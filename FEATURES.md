@@ -126,10 +126,15 @@ Open **Start → MKX Hub**. To find the files, enter `%LOCALAPPDATA%\MKX Hub` in
 | `app` | Application, game integration files and uninstaller |
 | `data` | Settings, logs and the `records` folder for history and replays |
 | `plugin` | Active game module after you connect the game |
+| `mods` | Mod library and backup copies |
 
-On first launch, choose **Copy** to bring over your previous library. The originals stay in place. A separate recordings folder stays in use. For a backup, exit the hub from the system tray and copy the entire `data` folder and any separate replay folder. To uninstall, exit the hub from the system tray and close MKX. Choose **Windows Settings → Apps → Installed apps → MKX Hub → Uninstall** or run `%LOCALAPPDATA%\MKX Hub\app\Uninstall.exe`. Your library stays in place.
+**If you extracted a ZIP.** Since beta.2, standard copies under the same Windows account share their data. The installer leaves the extracted copy in place. To keep one copy, exit from the tray, install the hub and open it from Start. Check your history, mods and recordings folder before removing the old folder.
 
-You can update directly from beta.2, beta.3 or RC1 to RC2. Close MKX. Under **Settings → Application**, select **Automatic**, enable **Beta releases** and select **Check now**. The hub verifies the signed checksums, downloads the app ZIP and checks its contents against the expected hash. Restart the hub after the download finishes. **Notify only** shows a link to the release.
+RC3 is the final release with an application ZIP. If you have beta.2, update to RC3 or install the next version manually.
+
+On first launch, choose **Copy** to bring over your previous library. The originals stay in place. A separate recordings folder stays in use. For a backup, exit the hub from the system tray and copy the `data` and `mods` folders along with any separate recordings folder. To uninstall, exit the hub from the system tray and close MKX. Choose **Windows Settings → Apps → Installed apps → MKX Hub → Uninstall** or run `%LOCALAPPDATA%\MKX Hub\app\Uninstall.exe`. Your library stays in place.
+
+You can update directly from beta.2, beta.3, RC1 or RC2 to RC3. Close MKX. Under **Settings → Application**, select **Automatic**, enable **Beta releases** and select **Check now**. The hub verifies the signed checksums, downloads the app ZIP and checks its contents against the expected hash. Restart the hub after the download finishes. **Notify only** shows a link to the release.
 
 For a first installation, download **Setup.exe**. You can skip the ZIP files. Developers use `-symbols.zip` to investigate crashes.
 
@@ -185,6 +190,16 @@ Close MKX. Under **Settings → Game → Set up**, choose **Install** or **Conne
 
 This option applies to the selected copy on a local drive. Run Steam, MKX and the hub without administrator privileges. If you move the hub or replace its files, turn the option off and on again. With third-party mods installed, open the hub first and check the list under **Mods**.
 
+### WB relay
+
+If you cannot sign in or join rooms, close MKX. In **Settings → Game**, set up game integration, choose a server and turn on **Use a relay for WB services**. Start MKX from the hub. Overlay settings show the selected route.
+
+The relay is off by default. Choose **MKX Hub server** or enter your own address. To enter an address, choose **Custom IP**, enter a public IPv4 address without a port and select **Save**. The hub remembers the address after restarting, even if you turn the relay off. The overlay shows the hub server address or **Custom IP**.
+
+Use only a relay you trust. Its operator can see your IP address, connection times and traffic volume. Matches use Steam. Requests made by Steam itself are outside the relay’s scope.
+
+The setting applies only when the game runs with the hub plugin. To restore normal connections, close MKX and turn the switch off. The hub leaves the hosts file untouched. Any manual entries still apply.
+
 ### MKX Frame Lab
 
 Frame Lab is a separate download. Close MKX, open **Mods** and install one version of Frame Lab. Select **Play** or **Watch**. The hub lists the mods that will load. Your selection stays in place for the next launch.
@@ -218,6 +233,8 @@ Automatic installation requires a writable folder on a local drive. In a network
 1. Open **Settings → Application**.
 2. Choose **Automatic** or **Notify only** and enable **Beta releases**.
 3. To check for updates right away, close the game and select **Check now**. **Do not check** also disables manual checks.
+
+Starting with RC3, the hub checks at startup and once a day while it stays open. It also checks when you enable updates or change the release channel. Downloads wait until you exit MKX.
 
 Automatic mode verifies the signature and checksum of the download. The update installs before MKX starts or when the hub restarts. To update manually, close MKX and exit the hub from the system tray. Uninstall the previous version in Windows Settings, then run the verified installer for the new version. Your history, replays and settings stay in place.
 

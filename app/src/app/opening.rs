@@ -92,6 +92,9 @@ pub(super) fn complete(
     drop(s);
     // Releasing this gate can immediately dispatch a waiting recording.
     ui.set_preparing(false);
+    // Session ownership is known and the settings borrow has been released.
+    // The catalog request itself never runs on the UI thread.
+    ui.invoke_check_updates(true);
 }
 
 #[cfg(test)]

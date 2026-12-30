@@ -1,4 +1,3 @@
-#[cfg(any(test, windows))]
 use crate::{Policy, Release};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -53,10 +52,45 @@ impl Preferences {
         }
     }
 
-    pub fn due(&self, now: u64, manual: bool) -> bool {
+    /// The first check on launch, a changed channel and an explicit request
+    /// bypass the daily timer, never the user's update preferences.
+    pub fn due(&self, now: u64, immediate: bool) -> bool {
         self.confirmed
             && self.mode != Mode::Off
-            && (manual || self.checked == 0 || now.saturating_sub(self.checked) >= 86400)
+            && (immediate || self.checked == 0 || now.saturating_sub(self.checked) >= 86400)
+    }
+
+    /// Reapply the same version policy to saved results after a restart,
+    /// manual install, rollback or channel change.
+    pub fn available_version(&self) -> Option<&str> {
+        if !self.confirmed || self.mode == Mode::Off {
+            return None;
+        }
+        let Outcome::Available(version) = &self.outcome else {
+            return None;
+        };
+        release_url(version)?;
+        let installed = Version::parse(env!("CARGO_PKG_VERSION")).ok()?;
+        self.policy().latest(
+            &installed,
+            &[Release {
+                tag_name: format!("v{version}"),
+                draft: false,
+                prerelease: false,
+            }],
+        )?;
+        Some(version)
+    }
+
+    fn policy(&self) -> Policy {
+        Policy {
+            beta: self.beta,
+            skipped: self.skipped.as_deref().and_then(|v| Version::parse(v).ok()),
+            rolled_back: self
+                .rolled_back
+                .as_deref()
+                .and_then(|v| Version::parse(v).ok()),
+        }
     }
 }
 
@@ -65,8 +99,13 @@ pub fn release_url(version: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-pub fn check(prefs: &Preferences, manual: bool, now: u64, allowed: impl Fn() -> bool) -> Outcome {
-    query(prefs, manual, now, allowed, super::http::get)
+pub fn check(
+    prefs: &Preferences,
+    immediate: bool,
+    now: u64,
+    allowed: impl Fn() -> bool,
+) -> Outcome {
+    query(prefs, immediate, now, allowed, super::http::get)
 }
 
 #[cfg(any(test, windows))]
@@ -86,12 +125,12 @@ pub(super) enum Metadata {
 #[cfg(any(test, windows))]
 fn query(
     prefs: &Preferences,
-    manual: bool,
+    immediate: bool,
     now: u64,
     allowed: impl Fn() -> bool,
     mut get: impl FnMut(Endpoint) -> Option<Metadata>,
 ) -> Outcome {
-    if !prefs.due(now, manual) || !allowed() {
+    if !prefs.due(now, immediate) || !allowed() {
         return Outcome::Never;
     }
     let list = |response| match response {
@@ -145,17 +184,7 @@ fn query(
         return Outcome::Failed;
     }
     let installed = Version::parse(env!("CARGO_PKG_VERSION")).expect("workspace version");
-    let policy = Policy {
-        beta: prefs.beta,
-        skipped: prefs
-            .skipped
-            .as_deref()
-            .and_then(|v| Version::parse(v).ok()),
-        rolled_back: prefs
-            .rolled_back
-            .as_deref()
-            .and_then(|v| Version::parse(v).ok()),
-    };
+    let policy = prefs.policy();
     match policy.latest(&installed, &releases) {
         Some(v) if release_url(&v.to_string()).is_some() => Outcome::Available(v.to_string()),
         Some(_) => Outcome::Failed,
@@ -175,6 +204,58 @@ fn query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn immediate_checks_ignore_only_the_daily_interval() {
+        let p = Preferences {
+            confirmed: true,
+            checked: 100,
+            ..Default::default()
+        };
+        let mut calls = 0;
+        for (immediate, expected) in [(true, 1), (false, 1), (true, 2)] {
+            let _ = query(
+                &p,
+                immediate,
+                101,
+                || true,
+                |_| {
+                    calls += 1;
+                    Some(Metadata::Data(
+                        br#"{"tag_name":"v99.1.0","draft":false,"prerelease":false}"#.to_vec(),
+                    ))
+                },
+            );
+            assert_eq!(calls, expected);
+        }
+        assert!(p.due(86500, false));
+    }
+    #[test]
+    fn stale_or_unapproved_versions_are_not_announced() {
+        let mut p = Preferences {
+            confirmed: true,
+            mode: Mode::Notify,
+            ..Default::default()
+        };
+        for v in [
+            env!("CARGO_PKG_VERSION"),
+            "1.0.0-beta.1",
+            "invalid",
+            "99.1.0-rc.2",
+        ] {
+            p.outcome = Outcome::Available(v.into());
+            assert_eq!(p.available_version(), None);
+        }
+        p.beta = true;
+        assert_eq!(p.available_version(), Some("99.1.0-rc.2"));
+        p.skipped = Some("99.1.0-rc.2".into());
+        assert_eq!(p.available_version(), None);
+        p.rolled_back = p.skipped.take();
+        assert_eq!(p.available_version(), None);
+        p.rolled_back = None;
+        p.mode = Mode::Off;
+        assert_eq!(p.available_version(), None);
+    }
+
     #[test]
     fn offline_recheck_keeps_only_a_ready_release_and_records_failure() {
         let mut p: Preferences =

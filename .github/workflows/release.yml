@@ -1,6 +1,6 @@
 name: Release
 
-# A tag vX.Y.Z builds the release and creates a DRAFT GitHub release.
+# A tag vX.Y.Z promotes only the exact package verified by CI on main.
 # The maintainer then signs SHA256SUMS locally (the signing key is never stored on GitHub),
 # signs the installer separately, uploads both signatures and publishes the draft.
 
@@ -16,31 +16,41 @@ env:
 
 jobs:
   build:
-    name: Build (Windows)
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+    name: Verify the tested main package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      digest: ${{ steps.check.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - id: ver
         run: echo "version=$(./scripts/check-version.sh "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
       - run: ./scripts/check-public-files.sh
-      - name: Changelog sections exist
+      - name: Verify successful CI, tag, artifact origin and contents
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          MKX_WB_PRIMARY: ${{ vars.MKX_WB_PRIMARY }}
         run: |
-          ./scripts/changelog-section.sh CHANGELOG.md "${{ steps.ver.outputs.version }}" > /dev/null
-          ./scripts/changelog-section.sh CHANGELOG.ru.md "${{ steps.ver.outputs.version }}" > /dev/null
-      - run: cargo test --workspace
-      - run: cargo build --release --workspace --locked
-      - run: ./scripts/package.sh "${{ steps.ver.outputs.version }}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          set -euo pipefail
+          ./scripts/changelog-section.sh CHANGELOG.md "$VERSION" > /dev/null
+          ./scripts/changelog-section.sh CHANGELOG.ru.md "$VERSION" > /dev/null
+          python3 scripts/release-candidate.py release "$VERSION"
+          cd "$RUNNER_TEMP/verified"
+          echo "digest=$(LC_ALL=C sha256sum * | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: dist
-          path: dist/*.zip
+          path: ${{ runner.temp }}/verified/*
+          if-no-files-found: error
+          compression-level: 0
 
   publish:
     name: Draft release
@@ -60,12 +70,15 @@ jobs:
         with:
           name: dist
           path: dist
-      - name: Build per-user installer from the release ZIP
+      - name: Verify the exact files received from the read-only job
+        env:
+          EXPECTED: ${{ needs.build.outputs.digest }}
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends nsis
-          ./scripts/setup.sh "$VERSION"
-      - name: Verify author kit and two-entry client checksum list
+          set -euo pipefail
+          cd dist
+          test "$(LC_ALL=C sha256sum * | sha256sum | cut -d' ' -f1)" = "$EXPECTED"
+      - name: Verify the author kit and select the public release files
+        id: assets
         run: |
           set -euo pipefail
           name="MKX-Hub-v$VERSION"
@@ -77,16 +90,18 @@ jobs:
           while IFS= read -r file; do
             unzip -p "$kit" "$file" | cmp - "$file"
           done < expected-kit.txt
-          (cd dist && sha256sum "$name-symbols.zip" "$name.zip" | cmp - SHA256SUMS)
+          python3 scripts/release-candidate.py sums "$VERSION" | cmp - dist/SHA256SUMS
+          python3 scripts/release-candidate.py assets "$VERSION" > release-files.txt
+          {
+            echo "subjects<<END"
+            grep -v '^dist/SHA256SUMS$' release-files.txt
+            echo "END"
+          } >> "$GITHUB_OUTPUT"
       # Build provenance; GitHub supports it for public repositories (private ones need Enterprise Cloud).
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
-          subject-path: |
-            dist/MKX-Hub-v${{ env.VERSION }}.zip
-            dist/MKX-Hub-v${{ env.VERSION }}-symbols.zip
-            dist/MKX-Hub-v${{ env.VERSION }}-ModKit.zip
-            dist/MKX-Hub-v${{ env.VERSION }}-Setup.exe
+          subject-path: ${{ steps.assets.outputs.subjects }}
       - name: Release notes
         run: |
           {
@@ -100,10 +115,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          python3 scripts/release-candidate.py refs "$VERSION"
           pre=""
           case "$VERSION" in *-*) pre="--prerelease" ;; esac
-          name="dist/MKX-Hub-v$VERSION"
-          assets=("$name-Setup.exe" "$name.zip" "$name-symbols.zip" "$name-ModKit.zip" dist/SHA256SUMS)
+          mapfile -t assets < release-files.txt
+          test "${#assets[@]}" -gt 0
           gh release create "v$VERSION" --draft $pre --verify-tag \
             --title "MKX Hub $VERSION" --notes-file notes.md \
             "${assets[@]}"
