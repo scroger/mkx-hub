@@ -68,7 +68,9 @@ pub(super) fn complete(
     ui.set_viewer(mkx_ui::viewer_id(account.unwrap_or_default()).into());
     update_game(&ui, &mut s, pid);
     prepare(&ui, &mut s);
-    super::game_start::check(&ui, &s);
+    if !ui.get_manager_paused() && !ui.get_manager_recovery() {
+        super::game_start::check(&ui, &s);
+    }
     let pending = offer_association && (background || ui.get_mod_dialog());
     ui.set_offer_association(offer_association && !background);
     if let Some(game) = &s.game
@@ -85,6 +87,8 @@ pub(super) fn complete(
         s.settings.association_pending = pending;
         let _ = s.settings.save();
     }
+    #[cfg(feature = "mod-manager")]
+    super::manager::start_discovery(&ui, &s);
     drop(s);
     // Releasing this gate can immediately dispatch a waiting recording.
     ui.set_preparing(false);

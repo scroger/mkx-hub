@@ -29,6 +29,7 @@ jobs:
           persist-credentials: false
       - id: ver
         run: echo "version=$(./scripts/check-version.sh "$GITHUB_REF_NAME")" >> "$GITHUB_OUTPUT"
+      - run: ./scripts/check-public-files.sh
       - name: Changelog sections exist
         run: |
           ./scripts/changelog-section.sh CHANGELOG.md "${{ steps.ver.outputs.version }}" > /dev/null
@@ -64,13 +65,28 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends nsis
           ./scripts/setup.sh "$VERSION"
+      - name: Verify author kit and two-entry client checksum list
+        run: |
+          set -euo pipefail
+          name="MKX-Hub-v$VERSION"
+          kit="dist/$name-ModKit.zip"
+          unzip -tq "$kit"
+          git ls-files -- mod-kit | LC_ALL=C sort > expected-kit.txt
+          unzip -Z1 "$kit" | sed '/\/$/d' | LC_ALL=C sort > actual-kit.txt
+          diff -u expected-kit.txt actual-kit.txt
+          while IFS= read -r file; do
+            unzip -p "$kit" "$file" | cmp - "$file"
+          done < expected-kit.txt
+          (cd dist && sha256sum "$name-symbols.zip" "$name.zip" | cmp - SHA256SUMS)
       # Build provenance; GitHub supports it for public repositories (private ones need Enterprise Cloud).
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
           subject-path: |
-            dist/*.zip
-            dist/*-Setup.exe
+            dist/MKX-Hub-v${{ env.VERSION }}.zip
+            dist/MKX-Hub-v${{ env.VERSION }}-symbols.zip
+            dist/MKX-Hub-v${{ env.VERSION }}-ModKit.zip
+            dist/MKX-Hub-v${{ env.VERSION }}-Setup.exe
       - name: Release notes
         run: |
           {
@@ -87,7 +103,7 @@ jobs:
           pre=""
           case "$VERSION" in *-*) pre="--prerelease" ;; esac
           name="dist/MKX-Hub-v$VERSION"
-          assets=("$name-Setup.exe" "$name.zip" "$name-symbols.zip" dist/SHA256SUMS)
+          assets=("$name-Setup.exe" "$name.zip" "$name-symbols.zip" "$name-ModKit.zip" dist/SHA256SUMS)
           gh release create "v$VERSION" --draft $pre --verify-tag \
             --title "MKX Hub $VERSION" --notes-file notes.md \
             "${assets[@]}"

@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 [lints]
 workspace = true
 
+
 [dependencies]
 mkx-record = { path = "../record" }
 mkx-locale = { path = "../locale" }
@@ -47,6 +48,7 @@ windows-sys = { version = "0.101", features = [
 tempfile = "3"
 
 [features]
-default = ["in-game-overlay"]
+mod-manager = ["mkx-game/mod-manager"]
+default = ["in-game-overlay", "mod-manager"]
 replay-hud = ["mkx-game/replay-hud"]
 in-game-overlay = ["replay-hud", "mkx-game/in-game-overlay", "windows-sys/Win32_UI_Shell"]

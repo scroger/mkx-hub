@@ -16,6 +16,12 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
+static ORIGINAL: OnceLock<mkx_ipc::LabKeys> = OnceLock::new();
+
+pub(crate) fn original() -> Option<&'static mkx_ipc::LabKeys> {
+    ORIGINAL.get()
+}
+
 static NATIVE: OnceLock<bool> = OnceLock::new();
 static SOURCE: OnceLock<(PathBuf, Session)> = OnceLock::new();
 // Odd epochs are visible. A closed replay must never leak into the next.
@@ -25,7 +31,14 @@ static PANEL: Mutex<Option<(u64, Arc<Panel>)>> = Mutex::new(None);
 pub(crate) fn init(retail: &Path, session: Session) {
     let _ = NATIVE.set(mkx_game::mods::native_frame_lab(retail));
     if NATIVE.get() == Some(&false) {
-        LAB_KEYS.store(original_keys(retail), Ordering::Release);
+        let keys = mkx_game::mods::frame_lab_keys(retail);
+        let _ = ORIGINAL.set(mkx_ipc::LabKeys::new(keys));
+        let [a, b, c, d, e] = keys;
+        LAB_KEYS.store(
+            u64::from_le_bytes([a, b, c, d, e, 0, 0, 0]),
+            Ordering::Release,
+        );
+        mkx_log::log!("Frame Lab: temporary replay and HUD shortcuts active");
     }
     let _ = SOURCE.set((retail.join("MKXFrameLab.log"), session));
 }
@@ -326,44 +339,4 @@ pub(crate) fn shortcuts() -> Option<([u8; 5], u32, bool)> {
     }
     let keys = bytes[..5].try_into().ok()?;
     Some((keys, if native { reserved() } else { 0 }, native))
-}
-
-fn original_keys(retail: &Path) -> u64 {
-    let mut keys = [0x71u8, 0x72, 0x73, 0x74, 0x75, 0, 0, 0];
-    let mut config = String::new();
-    if let Ok(file) = File::options()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(retail.join("MKXFrameLab.ini"))
-        && mkx_game::history_key::ensure_single_file(&file).is_ok()
-        && file.take(16384).read_to_string(&mut config).is_ok()
-    {
-        let mut general = false;
-        for line in config.lines().map(str::trim) {
-            if line.starts_with('[') {
-                general = line.eq_ignore_ascii_case("[General]");
-            }
-            if !general {
-                continue;
-            }
-            let Some((name, value)) = line.split_once('=') else {
-                continue;
-            };
-            let Some(index) = ["MenuKey", "BoxesKey", "MeterKey", "PauseKey", "StepKey"]
-                .iter()
-                .position(|k| k.eq_ignore_ascii_case(name.trim()))
-            else {
-                continue;
-            };
-            let value = value.split(';').next().unwrap_or("").trim();
-            if let Ok(key) = value
-                .strip_prefix("0x")
-                .or_else(|| value.strip_prefix("0X"))
-                .map_or_else(|| value.parse(), |hex| u8::from_str_radix(hex, 16))
-            {
-                keys[index] = key;
-            }
-        }
-    }
-    u64::from_le_bytes(keys)
 }

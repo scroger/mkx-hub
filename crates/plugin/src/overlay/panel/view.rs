@@ -489,6 +489,9 @@ impl View {
     }
 
     fn update_at(&mut self, mut page: Page, now: Instant) {
+        if let Some(keys) = crate::speed::original() {
+            page.overlay = keys.overlay(page.overlay);
+        }
         self.feedback.receive(&page, now);
         self.page.reduce_motion = page.reduce_motion;
         self.page.home_light = page.home_light;
@@ -3482,6 +3485,7 @@ impl Canvas<'_, '_> {
 impl View {
     fn help_layout(&self, c: &mut Canvas) {
         let o = self.page.overlay;
+        let alternate = crate::speed::original();
         let keys = mkx_ipc::PlaybackKeys::new(self.page.speed, self.page.pause).numbers();
         let hud = self.page.hud.numbers();
         c.text(
@@ -3527,7 +3531,10 @@ impl View {
             c.rect([x, 210., 366., 142.], CONTROL);
             c.text(
                 [x, 210., 366., 70.],
-                &format!("F{key}"),
+                &alternate.map_or_else(
+                    || format!("F{key}"),
+                    |a| mkx_ipc::LabKeys::label(a.playback[i]),
+                ),
                 if active { GOLD } else { SECONDARY },
                 true,
             );
@@ -3540,10 +3547,12 @@ impl View {
         }
         c.text(
             [60., 362., 1880., 60.],
-            c.t(
+            if alternate.is_some() {
+                c.t("Цифры — в верхнем ряду. Пауза и шаг доступны только в повторе. Для шага поставьте повтор на паузу.", "Use the top number row. Pause and step are replay only. Pause the replay to step one frame.")
+            } else {c.t(
                 "Пауза и шаг доступны только в повторе. Для шага поставьте повтор на паузу.",
                 "Pause and step are replay only. Pause the replay to step one frame.",
-            ),
+            )},
             SECONDARY,
             false,
         );
@@ -3569,7 +3578,10 @@ impl View {
             );
             c.text(
                 [60., y, 270., 76.],
-                &format!("Ctrl + F{}", hud[i]),
+                &alternate.map_or_else(
+                    || format!("Ctrl + F{}", hud[i]),
+                    |a| mkx_ipc::LabKeys::label(a.hud[i]),
+                ),
                 if self.replay || self.practice {
                     TEXT
                 } else {
@@ -3613,8 +3625,8 @@ impl View {
                 )
             } else {
                 c.t(
-                    "FRAME LAB   ·   ТРЕНИРОВКА   ·   КЛАВИШИ МОГУТ СОВПАДАТЬ",
-                    "FRAME LAB   ·   PRACTICE   ·   KEYS MAY OVERLAP",
+                    "FRAME LAB 1.0   ·   КЛАВИШИ МОДА",
+                    "FRAME LAB 1.0   ·   MOD SHORTCUTS",
                 )
             };
             c.text([60., 876., 1880., 60.], title, GOLD, false);
@@ -3647,7 +3659,7 @@ impl View {
                     _ => format!("VK {vk:02X}"),
                 };
                 c.rect([x, 944., width - 12., 118.], CONTROL);
-                let active = self.practice || replay;
+                let active = self.practice || replay || (self.replay && !native);
                 c.text(
                     [x, 944., width - 12., 59.],
                     &key,
@@ -3706,8 +3718,16 @@ impl View {
         c.text(
             [60., 1200. + offset * 0.25, 1880., 70.],
             c.t(
-                "Esc / B   Назад       ·       Назначения можно изменить в настройках",
-                "Esc / B   Back       ·       Change shortcuts in Settings",
+                if alternate.is_some() {
+                    "Esc / B   Назад       ·       Временные клавиши на этот сеанс"
+                } else {
+                    "Esc / B   Назад       ·       Назначения можно изменить в настройках"
+                },
+                if alternate.is_some() {
+                    "Esc / B   Back       ·       Temporary shortcuts for this session"
+                } else {
+                    "Esc / B   Back       ·       Change shortcuts in Settings"
+                },
             ),
             SECONDARY,
             false,
@@ -5079,6 +5099,15 @@ impl View {
     }
     fn settings(&self, c: &mut Canvas) {
         use Target::*;
+        let alternate = crate::speed::original();
+        let key_button = |c: &mut Canvas, box_: [f32; 4], target: Target, label: &str| {
+            if alternate.is_some() {
+                c.rect(box_, CONTROL);
+                c.text(box_, label, GOLD, true);
+            } else {
+                c.button(box_, target, label, false);
+            }
+        };
         c.text(
             [60., 148., 560., 72.],
             c.t("Сохранение повторов", "Save replays"),
@@ -5115,30 +5144,45 @@ impl View {
             TEXT,
             false,
         );
-        c.button(
-            [656., 296., 420., 72.],
+        let shortcut_width = if alternate.is_some() { 636. } else { 420. };
+        key_button(
+            c,
+            [656., 296., shortcut_width, 72.],
             Shortcut,
             &format!("Ctrl + {}", self.page.overlay.digit),
-            false,
         );
-        c.button(
-            [1088., 296., 420., 72.],
+        key_button(
+            c,
+            [668. + shortcut_width, 296., shortcut_width, 72.],
             Key(false, 5),
             &format!("{}   F{}", c.t("Справка", "Help"), self.page.overlay.help),
-            false,
         );
-        c.button(
-            [1520., 296., 420., 72.],
-            Reset,
-            c.t("Вернуть Ctrl + 1", "Reset Ctrl + 1"),
-            false,
-        );
+        if alternate.is_none() {
+            c.button(
+                [1520., 296., 420., 72.],
+                Reset,
+                c.t("Вернуть Ctrl + 1", "Reset Ctrl + 1"),
+                false,
+            );
+        }
         c.text(
-            [60., 392., 1400., 64.],
-            c.t(
-                "Клавиши просмотра · занятые клавиши меняются местами.",
-                "Replay controls · assigned keys swap places.",
-            ),
+            [
+                60.,
+                if alternate.is_some() { 424. } else { 392. },
+                1400.,
+                64.,
+            ],
+            if alternate.is_some() {
+                c.t(
+                    "Управление повтором · временные клавиши с Frame Lab",
+                    "Replay controls · temporary shortcuts with Frame Lab",
+                )
+            } else {
+                c.t(
+                    "Клавиши просмотра · занятые клавиши меняются местами.",
+                    "Replay controls · assigned keys swap places.",
+                )
+            },
             SECONDARY,
             false,
         );
@@ -5149,21 +5193,26 @@ impl View {
             ["Медленнее", "Скорость ×1", "Быстрее", "Пауза", "Один кадр"]
         };
         for (i, key) in keys.iter().enumerate() {
-            let x = 60. + 376. * i as f32;
-            c.text([x, 490., 364., 68.], names[i], SECONDARY, true);
-            c.button(
-                [x, 564., 364., 76.],
+            let x = 60. + 378.4 * i as f32;
+            c.text([x, 490., 366.4, 68.], names[i], SECONDARY, true);
+            key_button(
+                c,
+                [x, 564., 366.4, 76.],
                 Key(false, i as i32),
-                &format!("F{key}"),
+                &alternate.map_or_else(
+                    || format!("F{key}"),
+                    |a| mkx_ipc::LabKeys::label(a.playback[i]),
+                ),
+            );
+        }
+        if alternate.is_none() {
+            c.button(
+                [1480., 386., 460., 76.],
+                Key(false, -1),
+                c.t("Сбросить 5 клавиш", "Reset 5 keys"),
                 false,
             );
         }
-        c.button(
-            [1480., 386., 460., 76.],
-            Key(false, -1),
-            c.t("Сбросить 5 клавиш", "Reset 5 keys"),
-            false,
-        );
         if self.page.hud_enabled {
             c.text(
                 [60., 665., 1250., 64.],
@@ -5173,21 +5222,26 @@ impl View {
             );
             let names = mkx_ipc::frame_labels(c.english);
             for (i, key) in self.page.hud.numbers().iter().enumerate() {
-                let x = 60. + 470. * i as f32;
-                c.text([x, 735., 458., 54.], names[i], SECONDARY, true);
-                c.button(
-                    [x, 792., 458., 76.],
+                let x = 60. + 473. * i as f32;
+                c.text([x, 735., 461., 54.], names[i], SECONDARY, true);
+                key_button(
+                    c,
+                    [x, 792., 461., 76.],
                     Key(true, i as i32),
-                    &format!("Ctrl + F{key}"),
+                    &alternate.map_or_else(
+                        || format!("Ctrl + F{key}"),
+                        |a| mkx_ipc::LabKeys::label(a.hud[i]),
+                    ),
+                );
+            }
+            if alternate.is_none() {
+                c.button(
+                    [1480., 663., 460., 70.],
+                    Key(true, -1),
+                    c.t("Сбросить 4 сочетания", "Reset 4 shortcuts"),
                     false,
                 );
             }
-            c.button(
-                [1480., 663., 460., 70.],
-                Key(true, -1),
-                c.t("Сбросить 4 сочетания", "Reset 4 shortcuts"),
-                false,
-            );
             for (i, hint) in mkx_ipc::frame_hints(c.english).iter().take(3).enumerate() {
                 let y = 880. + i as f32 * 60.;
                 c.text([60., y, 230., 60.], names[i], GOLD, false);
@@ -5210,6 +5264,16 @@ impl View {
             } else {
                 c.t("Вкл. · со следующего запуска игры", "On · next game launch")
             },
+            SECONDARY,
+            false,
+        );
+        #[cfg(feature = "mod-manager")]
+        c.text(
+            [60., 1160., 1880., 52.],
+            c.t(
+                "Моды и скины можно менять в хабе после выхода из игры.",
+                "To change mods or skins, close MKX and open Mods in the hub.",
+            ),
             SECONDARY,
             false,
         );

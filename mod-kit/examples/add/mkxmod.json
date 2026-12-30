@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "studio.simple",
+  "name": "Simple plugin",
+  "online": "untested",
+  "version": "1.0",
+  "requires_runtime": [
+    "asi_loader"
+  ],
+  "files": [
+    {
+      "source": "files/SimplePlugin.asi",
+      "target": "Binaries/Retail/SimplePlugin.asi",
+      "action": "add"
+    }
+  ]
+}

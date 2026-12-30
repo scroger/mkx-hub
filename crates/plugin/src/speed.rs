@@ -14,6 +14,21 @@ pub(crate) fn numbers() -> [u8; 5] {
     [a, b, c, d, e]
 }
 
+pub(crate) fn original() -> Option<&'static mkx_ipc::LabKeys> {
+    #[cfg(all(windows, feature = "in-game-overlay"))]
+    {
+        crate::lab::original()
+    }
+    #[cfg(not(all(windows, feature = "in-game-overlay")))]
+    {
+        None
+    }
+}
+
+pub(crate) fn exact_modifiers(shift: bool, ctrl: bool, down: impl Fn(i32) -> bool) -> bool {
+    down(0x10) == shift && down(0x11) == ctrl && ![0x12, 0x5b, 0x5c].into_iter().any(down)
+}
+
 pub(crate) fn change(old: usize, pressed: u8) -> usize {
     if pressed & 1 != 0 {
         old.saturating_sub(1)
@@ -35,28 +50,43 @@ pub(crate) fn set(keys: PlaybackKeys) {
 
 #[derive(Default)]
 pub(crate) struct Presses {
-    previous: Option<(u64, u8)>,
+    previous: Option<([u8; 5], u8)>,
 }
 
 impl Presses {
     pub(crate) fn poll(&mut self, active: bool, held: impl Fn(i32) -> bool) -> u8 {
+        self.poll_with(active, held, original())
+    }
+    fn poll_with(
+        &mut self,
+        active: bool,
+        held: impl Fn(i32) -> bool,
+        lab: Option<&mkx_ipc::LabKeys>,
+    ) -> u8 {
         if !active {
             self.previous = None;
             return 0;
         }
-        let mapping = KEYS.load(Ordering::Relaxed);
+        let keys = lab.map_or_else(
+            || {
+                let [a, b, c, d, e, ..] = KEYS.load(Ordering::Relaxed).to_le_bytes();
+                [a, b, c, d, e].map(|n| 0x6f + n)
+            },
+            |l| l.playback,
+        );
+
         let mut down = 0;
-        for (i, key) in mapping.to_le_bytes().into_iter().take(5).enumerate() {
-            if held(0x70 + i32::from(key) - 1) {
+        for (i, key) in keys.into_iter().enumerate() {
+            if held(i32::from(key)) {
                 down |= 1 << i;
             }
         }
-        let Some((old, before)) = self.previous.replace((mapping, down)) else {
+        let Some((old, before)) = self.previous.replace((keys, down)) else {
             return 0;
         };
         let pressed = down & !before;
-        // Ignore Shift, Ctrl, Alt and both Windows keys, including Alt+F4.
-        if old != mapping || pressed == 0 || [0x10, 0x11, 0x12, 0x5b, 0x5c].into_iter().any(held) {
+        // Held keys and mixed modifier chords must not trigger on release.
+        if old != keys || pressed == 0 || !exact_modifiers(lab.is_some(), false, held) {
             return 0;
         }
         pressed
@@ -66,6 +96,34 @@ impl Presses {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_frame_lab_keeps_f_keys_and_only_shift_digits_control_playback() {
+        let map = mkx_ipc::LabKeys::new([0x71, 0x72, 0x73, 0x74, 0x75]);
+        let mut state = Presses::default();
+        let mut press =
+            |active, keys: &[i32]| state.poll_with(active, |vk| keys.contains(&vk), Some(&map));
+        assert_eq!(press(true, &[]), 0);
+        for key in 0x70..=0x7b {
+            assert_eq!(press(true, &[key]), 0);
+            assert_eq!(press(true, &[0x10, key]), 0);
+            assert_eq!(press(true, &[0x11, key]), 0);
+        }
+        for (key, mask) in [(0x31, 1), (0x32, 2), (0x33, 4), (0x34, PAUSE), (0x35, STEP)] {
+            assert_eq!(press(true, &[]), 0);
+            assert_eq!(press(true, &[key]), 0);
+            assert_eq!(press(true, &[0x10, key]), 0);
+            assert_eq!(press(true, &[0x10]), 0);
+            assert_eq!(press(true, &[0x10, key]), mask);
+            assert_eq!(press(true, &[0x10, key]), 0);
+            for extra in [0x11, 0x12, 0x5b, 0x5c] {
+                assert_eq!(press(true, &[]), 0);
+                assert_eq!(press(true, &[0x10, extra, key]), 0);
+            }
+            assert_eq!(press(false, &[]), 0);
+            assert_eq!(press(true, &[0x10, key]), 0);
+        }
+    }
+
     #[test]
     fn practice_speed_ignores_pause_step_and_stays_in_range() {
         let mut state = 2;

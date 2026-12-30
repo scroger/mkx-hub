@@ -5,11 +5,13 @@ export { BackdropStage, BackdropArea } from "background.slint";
 // (palette taken from the game's menus; no bundled game assets).
 
 import { Theme } from "../../crates/ui/theme.slint";
+import { ModPanel, ModEntry, ModTableData } from "mods.slint";
+export { ModEntry, ModTableData } from "mods.slint";
 import { AboutPage, AboutLayout } from "about.slint";
 export { AboutLayout } from "about.slint";
 import { ScopePopup, PanelToggle, ProfileMetric, ProfileNav, Summary, GameStats, ProfilePage, ProfileData, ProfileHome, AccountButton, ProfileScore, TrendPage, SetsPage, ProfileTrend, RosterPage, FighterTable, DuelPage, DuelData, MatrixPage } from "profile.slint";
 export { AccountChoice, ProfileInsight, FighterLine, FighterTable, ProfileTrend, ProfileMetric, ProfileData, ProfileRecent, ProfileFighter, ProfileScore, ProfileMode } from "profile.slint";
-import { ComboBox, CheckBox, Button, MenuItem, Switch } from "../../crates/ui/controls.slint";
+import { ComboBox, CheckBox, Button, MenuItem, Switch, LineEdit } from "../../crates/ui/controls.slint";
 import { Setting, SettingsGroup, SettingButton } from "../../crates/ui/settings.slint";
 import { ScrollView, ListView, VerticalBox, HorizontalBox } from "std-widgets.slint";
 
@@ -88,6 +90,21 @@ component FunctionKey inherits ComboBox {
     changed number => { self.current-index = self.number - 1; }
 }
 
+component SessionKey inherits Rectangle {
+    in property <string> key;
+    height: Theme.setting-control;
+    background: Theme.panel;
+    border-width: Theme.stroke;
+    border-color: Theme.panel-outline;
+    border-radius: Theme.panel-radius;
+    Text {
+        text: root.key;
+        color: Theme.gold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 component Status inherits Text {
     color: Theme.muted;
     font-size: Theme.caption-size;
@@ -98,8 +115,13 @@ export enum FeedbackAction { bug, idea, report, show-zip }
 export enum WatchPhase { idle, checking, starting, connecting, loading, fight, online-menu, returning, playback, cancelling }
 enum Alert { none, queued, report, settings, watch, progress, mods, filter, hidden, restore, connection, update }
 export enum NoticeAction { none, release, choose-file, recordings, update, copy-link, old-folder, retry-launch }
-export enum Section { game, profile, archive, settings, about }
-enum DialogKind { none, mods, preview, recording, transfer, report, notes, series }
+export enum Section { game, profile, archive, settings, about, mods }
+enum DialogKind { none, mods, preview, recording, transfer, report, notes, series, manager }
+
+export struct ModLink {
+    caption: string,
+    url: string,
+}
 
 component DialogButton inherits Button {
     dialog-action: true;
@@ -181,7 +203,7 @@ export component MainWindow inherits Window {
     in property <bool> game-found: false;
     in property <bool> game-running: false;
     in property <bool> game-starting;
-    out property <bool> can-play-game: root.game-found && !root.game-running && !root.game-starting && root.can-open && !root.switching;
+    out property <bool> can-play-game: root.game-found && !root.game-running && !root.game-starting && root.can-open && !root.switching && !root.manager-recovery;
     in property <string> archive-status: "";
     in property <ProfileScore> archive-score;
     in-out property <bool> history-summary:true;
@@ -309,8 +331,9 @@ export component MainWindow inherits Window {
         : root.alert == Alert.hidden ? Locale.text("Фильтры скрывают добавленную запись.", "The added recording is hidden by your filters.")
         : root.alert == Alert.restore ? Locale.text("Фильтры временно сняты.", "Filters temporarily cleared.")
         : root.alert == Alert.connection ? root.unavailable
-        : root.alert == Alert.mods ? (root.frame-lab-active ? Locale.text("Frame Lab включён. Перед сетевой игрой перезапустите MKX без мода.", "Frame Lab is on. Restart MKX without the mod before going online.") : root.mods-restored
-            ? Locale.text("Моды восстановлены. Для подключения к игре отключите их снова.", "Mods restored. Disable them again to reconnect to the game.")
+        : root.alert == Alert.mods ? (root.frame-lab-active ? Locale.text("Frame Lab включён. Перед сетевой игрой перезапустите MKX без мода.", "Frame Lab is on. Restart MKX without the mod before going online.") + (root.lab-layout && root.overlay-enabled && root.overlay-available ? Locale.text("\nСправка по временным клавишам — ", "\nTemporary shortcut guide — ") + root.lab-keys[9] : "") : root.mods-restored
+            ? root.manager-enabled ? Locale.text("При запуске MKX вы сможете выбрать, какие моды оставить.", "Choose which mods to keep when you launch MKX.")
+            : Locale.text("Моды восстановлены. Для подключения к игре отключите их снова.", "Mods restored. Disable them again to reconnect to the game.")
             : root.mods-return)
         : root.alert == Alert.update ? (root.package-status == 1 ? Locale.text("Готова к установке версия ", "Ready to install version ") : Locale.text("Доступна версия ", "Version available ")) + root.release-version
         : root.copy-failed ? root.copy-error : root.toast-text;
@@ -401,7 +424,11 @@ export component MainWindow inherits Window {
     }
     in property <string> settings-warning;
     in property <string> archive-dir: "";
-    in property <bool> living-color;
+    in property <bool> living-color-flag;
+    in property <bool> living-color-ticket;
+    out property <bool> living-color: root.animations &&
+        (root.living-color-flag || (root.living-color-ticket && root.home-light));
+    property <image> empty-sky;
     in property <image> about-color;
     in property <bool> about-color-ready;
     in property <image> about-sky;
@@ -430,7 +457,7 @@ export component MainWindow inherits Window {
             && root.sky-width > 0 && root.sky-height > 0
             && (root.section == Section.about || root.about-pending || (root.window-active && (root.about-sky.width == 0 || root.scene-changed) && root.home-ready))
             && (root.scene-changed || root.sky-width != root.about-width || root.sky-height != root.about-height
-                || (root.living-color && root.animations && !root.about-color-ready));
+                || (root.living-color && !root.about-color-ready));
         triggered => { root.load-about(root.sky-width, root.sky-height); }
     }
     in property <AboutLayout> about-layout;
@@ -749,8 +776,10 @@ export component MainWindow inherits Window {
     changed settings-tab => { if root.section == Section.settings { root.entering = root.animations; } }
     changed trend-open => { if root.section==Section.profile {root.entering=root.animations;} }
     changed section => {
+        root.mod-drag-epoch += 1;
         root.about-pending = false;
         root.entering = root.animations;
+        if root.section == Section.mods { root.manager-action("refresh", -1); }
         if root.section == Section.profile {root.open-profile();}
         else if root.section==Section.game {root.preview-at=-1;root.refresh-profile-rows();}
     }
@@ -774,6 +803,43 @@ export component MainWindow inherits Window {
     in property <string> app-license;
     in property <string> format-version;
     in property <string> game-path;
+    in property <bool> manager-enabled;
+    in property <bool> mod-group;
+    in property <bool> group-active;
+    in property <bool> manager-busy;
+    in property <bool> manager-recovery;
+    in property <bool> manager-active;
+    in property <bool> manager-manual;
+    in property <bool> manager-saved;
+    out property <bool> manager-can-edit: root.game-found && root.asset-dir != "" && root.session-owner
+        && root.can-open && !root.game-starting && !root.game-running && !root.switching && !root.frame-lab-active && !root.group-active && !root.mods-suspended;
+    out property <bool> manager-can-import: root.manager-enabled && root.section == Section.mods && root.manager-can-edit && !root.manager-recovery;
+    out property <int> mod-drag-epoch;
+    changed manager-can-import => { root.mod-drag-epoch += 1; }
+    changed mod-drag-epoch => { root.drag-count = 0; root.drag-mods = false; }
+    in property <bool> manager-previous;
+    in property <bool> manager-paused;
+    in property <ModTableData> manager-installed;
+    in property <ModTableData> manager-library;
+    in property <string> manager-task;
+    in property <string> manager-title;
+    in property <string> manager-details;
+    in property <int> manager-detail-source: -1;
+    in property <string> manager-original-name;
+    in-out property <string> manager-name;
+    in-out property <bool> manager-editing;
+    changed manager-prompt => { if !root.manager-prompt { root.manager-editing = false; } }
+    in property <[ModLink]> manager-links;
+    callback manager-visit(int);
+    in property <string> manager-accept;
+    in-out property <bool> manager-prompt;
+    in property <bool> manager-launch;
+    in property <bool> manager-authors;
+    callback manager-action(string, int);
+    callback manager-drop([string]);
+    property <bool> narrow-header;
+    changed width => { root.narrow-header = root.width < Theme.settings-limit; }
+    property <bool> short-header: root.manager-enabled && root.narrow-header;
     in property <[string]> mod-paths;
     in property <string> mod-error;
     in property <string> mod-backup;
@@ -785,13 +851,15 @@ export component MainWindow inherits Window {
     callback review-mods();
     callback exit-launcher();
     in property <bool> frame-lab-active;
-    property <bool> can-join-lab: root.frame-lab-only && root.connected && !root.mods-need-loader;
-    out property <bool> lab-setup: root.frame-lab-only && !root.can-join-lab && root.mod-error == "";
+    in property <[string]> lab-keys;
+    property <bool> lab-layout: root.frame-lab-active && root.lab-keys.length == 11;
+    property <bool> can-join-lab: root.frame-lab-only && !root.mod-group && root.connected && !root.mods-need-loader;
+    out property <bool> lab-setup: root.frame-lab-only && !root.mod-group && !root.can-join-lab && root.mod-error == "";
     callback confirm-mods(bool);
-    out property <bool> lab-pending: root.can-join-lab && root.mod-error == "" && root.asset-dir != "";
+    out property <bool> lab-pending: (root.can-join-lab || (root.mod-group && root.mod-paths.length>0 && root.connected && !root.mods-need-loader)) && root.mod-error == "" && root.asset-dir != "";
     in-out property <bool> choosing-lab;
     callback resume-lab(bool);
-    out property <bool> mod-dialog: (root.mod-paths.length > 0 && (!root.lab-pending || root.choosing-lab)) || root.mod-error != "";
+    out property <bool> mod-dialog: (!root.manager-enabled && root.mod-paths.length > 0 && (!root.lab-pending || root.choosing-lab)) || root.mod-error != "";
     callback set-recording(int);
     callback toggle-plugin(bool);
     callback refresh-binding();
@@ -813,9 +881,9 @@ export component MainWindow inherits Window {
 
     // --- actions ---
     callback play-game();
-    property <bool> can-choose-folder: root.session-owner && !root.frame-lab-active && !root.mods-suspended && root.can-open && !root.switching;
+    property <bool> can-choose-folder: root.session-owner && !root.frame-lab-active && !root.mods-suspended && !root.manager-active && root.can-open && !root.switching;
     property <bool> can-launch: root.game-found ? root.can-play-game : root.can-choose-folder;
-    property <string> launch-label: root.preparing
+    property <string> launch-label: root.manager-busy ? Locale.text("Проверяю…","Checking…") : root.preparing
         ? (root.slow-start ? Locale.text("Проверяю игру…", "Checking game…") : Locale.text("Играть", "Play"))
         : !root.game-found ? (root.section == Section.game ? Locale.text("Указать папку игры…", "Locate game…") : Locale.text("Указать путь…", "Locate game…"))
         : root.game-running ? Locale.text("Игра запущена", "Game running")
@@ -838,9 +906,10 @@ export component MainWindow inherits Window {
     callback import-folder();
     in property <bool> folder-import;
     in property <bool> opening;
-    in property <int> drag-count;
+    in-out property <int> drag-count;
+    in-out property <bool> drag-mods;
     out property <bool> can-open: !root.preparing && !root.set-open && !root.reading-notes && !root.reviewing && !root.watching && !root.mod-dialog && root.preview-title == "" && root.edit-file == ""
-        && root.new-folder == "" && !root.saving && !root.opening && !root.importing;
+        && root.new-folder == "" && !root.saving && !root.opening && !root.importing && !root.manager-prompt && !root.manager-busy;
     in property <string> viewer;
     callback next-request();
     changed can-open => { if root.can-open { root.next-request(); } }
@@ -894,13 +963,15 @@ export component MainWindow inherits Window {
         root.restoring=false;
         root.filters-changed();
     }
-    property <bool> ready-to-watch: root.asset-dir != "" && (root.can-record || (root.lab-pending && !root.game-running)) && !root.mods-restored
+    property <bool> ready-to-watch: !root.manager-busy && !root.manager-recovery && !root.manager-paused && root.asset-dir != "" && (root.can-record || (root.lab-pending && !root.game-running)) && !root.mods-restored
         && (root.plugin-active || (!root.game-running && root.connected && root.binding-error == ""));
     property <string> unavailable: root.game-found && root.asset-dir == "" ? Locale.text("Версия игры не поддерживается.", "Unsupported game version.")
         : root.asset-dir == "" ? Locale.text("Выберите папку игры в настройках.", "Select the game folder in Settings.")
+        : root.mods-restored && root.manager-enabled ? Locale.text("Перед просмотром проверьте моды и настройте связь с игрой.", "Review mods and set up game integration before playback.")
         : root.mods-restored ? Locale.text("Для просмотра отключите моды.", "Disable mods for playback.")
         : !root.session-owner ? Locale.text("Закройте другую копию лаунчера.", "Close the other launcher instance.")
-        : !root.can-record ? Locale.text("Просмотр недоступен. Проверьте настройки игры.", "Playback unavailable. Check game settings.")
+        : root.manager-paused ? Locale.text("Включите MKX Hub на вкладке «Моды», чтобы смотреть записи.","Enable MKX Hub on the Mods tab to watch replays.")
+        : !root.can-record && !root.lab-pending ? Locale.text("Просмотр недоступен. Проверьте настройки игры.", "Playback unavailable. Check game settings.")
         : root.game-running && root.plugin-error != "" ? root.plugin-error
         : root.binding-error != "" ? root.binding-error
         : !root.connected ? Locale.text("Для просмотра настройте связь с игрой.", "Set up game integration to watch recordings.")
@@ -997,7 +1068,8 @@ export component MainWindow inherits Window {
 
     public function cancel-dialog() -> bool {
         if root.leaving-dialog { return true; }
-        if root.mod-dialog { if root.choosing-lab && root.mod-error == "" { root.choosing-lab = false; root.resume-lab(false); } else { root.exit-launcher(); } }
+        if root.manager-prompt { root.manager-action("cancel",-1); }
+        else if root.mod-dialog { if root.choosing-lab && root.mod-error == "" { root.choosing-lab = false; root.resume-lab(false); } else { root.exit-launcher(); } }
         else if root.preview-title != "" { root.preview-action(0); }
         else if root.edit-file != "" { if !root.edit-busy { root.edit-action(0); } }
         else if root.new-folder != "" { if !root.switching { root.new-folder = ""; } }
@@ -1017,7 +1089,7 @@ export component MainWindow inherits Window {
         return true;
     }
 
-    property <DialogKind> requested: root.mod-dialog ? DialogKind.mods
+    property <DialogKind> requested: root.manager-prompt ? DialogKind.manager : root.mod-dialog ? DialogKind.mods
         : root.preview-title != "" ? DialogKind.preview
         : root.edit-file != "" ? DialogKind.recording
         : root.new-folder != "" ? DialogKind.transfer
@@ -1085,6 +1157,105 @@ export component MainWindow inherits Window {
                 restore => {root.restore-record(-2);}
                 watch => {root.set-open=false; root.watch(-2);}
             }
+            if root.presented == DialogKind.manager: Rectangle {
+                width: min(Theme.mods-width, root.width - Theme.dialog-span);
+                height: min(manager-copy.preferred-height + 2 * Theme.dialog-padding + Theme.control-height + Theme.focus-gap
+                    + title.preferred-height + 3 * Theme.dialog-gap + Theme.stroke
+                    + (root.manager-editing ? 1 : root.manager-links.length) * (Theme.control-height + Theme.dialog-gap), root.height - Theme.dialog-span);
+                x: (root.width - self.width)/2;
+                y: (root.height - self.height)/2;
+                border-radius: Theme.dialog-radius;
+                border-width: Theme.stroke;
+                border-color: Theme.panel-outline;
+                background: Theme.panel;
+                FocusScope {
+                    width: parent.width;
+                    height: parent.height;
+                    key-pressed(event) => {
+                        if root.manager-editing || info.content-height <= info.visible-height { return reject; }
+                        if event.text == Key.Home { info.content-y = 0px; return accept; }
+                        if event.text == Key.End { info.content-y = info.visible-height - info.content-height; return accept; }
+                        if event.text == Key.PageDown || event.text == Key.PageUp {
+                            info.content-y = clamp(info.content-y + (event.text == Key.PageUp ? info.visible-height : -info.visible-height),
+                                info.visible-height - info.content-height, 0px);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    VerticalLayout {
+                        padding: Theme.dialog-padding;
+                        spacing: Theme.dialog-gap;
+                        title := Text {
+                            text: root.manager-editing ? Locale.text("Название мода", "Mod name") : root.manager-title; color: Theme.text; font-size: Theme.title-size;
+                            font-weight: Theme.semibold; wrap: word-wrap; vertical-stretch: 0;
+                        }
+                        if root.manager-editing: LineEdit {
+                            height: Theme.control-height;
+                            text <=> root.manager-name;
+                            placeholder-text: root.manager-original-name;
+                            field-label: Locale.text("Название в библиотеке", "Library name");
+                            init => {self.focus();}
+                            key-pressed(event) => {
+                                if event.text == Key.Return {
+                                    root.manager-action("rename",root.manager-detail-source);
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                        info := ScrollView {
+                            changed content-height => { self.content-y = 0px; }
+                            min-height: 0px;
+                            vertical-stretch: 1;
+                            content-height: manager-copy.preferred-height;
+                            manager-copy := Text {
+                                text: root.manager-editing ? Locale.text("До 80 символов. Название изменится только в хабе. Очистите поле, чтобы вернуть исходное название.", "Up to 80 characters. Only the name in the hub changes. Clear the field to restore the original name.") : root.manager-details;
+                                width: info.visible-width;
+                                color: Theme.text; font-size: Theme.body-size; wrap: word-wrap;
+                            }
+                        }
+                        for link[i] in root.manager-editing ? [] : root.manager-links: DialogButton {
+                            height: Theme.control-height;
+                            horizontal-stretch: 1;
+                            text: link.caption;
+                            accessible-description: link.url;
+                            clicked => { root.manager-visit(i); }
+                        }
+                        Rectangle { height: Theme.stroke; background: Theme.border; }
+                        buttons := HorizontalLayout {
+                            height: Theme.control-height + Theme.focus-gap; padding-top: Theme.focus-gap; spacing: Theme.gap;
+                            if root.manager-detail-source > 0 && !root.manager-editing: DialogButton {
+                                text: Locale.text("Переименовать", "Rename");
+                                enabled: !root.game-starting && !root.game-running;
+                                clicked => {root.manager-editing=true;}
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if root.manager-launch: DialogButton {
+                                text: Locale.text("Управлять модами","Manage mods");
+                                clicked => {root.manager-action("open-manager",-1);}
+                            }
+                            DialogButton {
+                                text: !root.manager-editing && root.manager-accept=="" ? Locale.text("Закрыть","Close") : Locale.text("Отмена","Cancel");
+                                primary:!root.manager-editing && root.manager-accept=="";
+                                init => {self.focus();}
+                                clicked => {root.manager-action("cancel", -1);}
+                            }
+                            if root.manager-editing: DialogButton {
+                                text: Locale.text("Сохранить","Save");
+                                primary: true;
+                                enabled: !root.game-starting && !root.game-running;
+                                clicked => {root.manager-action("rename",root.manager-detail-source);}
+                            }
+                            if !root.manager-editing && root.manager-accept!="": DialogButton {
+                                text: root.manager-accept;
+                                primary: true;
+                                enabled: root.manager-authors || (!root.game-starting && !root.game-running);
+                                clicked => {root.manager-action("confirm",-1);}
+                            }
+                        }
+                    }
+                }
+            }
             if root.presented == DialogKind.mods: compatibility := Rectangle {
                 property <string> error-message: root.mod-error;
                 property <int> copy-result;
@@ -1093,7 +1264,9 @@ export component MainWindow inherits Window {
                     if self.error-message != "" { exit-mods.focus(); }
                 }
                 width: min(Theme.mods-width, root.width - Theme.dialog-span);
-                height: min((root.choosing-lab || root.lab-setup) && root.mod-error == "" ? Theme.frame-lab-dialog-height : Theme.mods-height, root.height - Theme.dialog-span);
+                height: min(root.mod-group && root.mod-error == ""
+                    ? min(Theme.mods-height, Theme.frame-lab-dialog-height - Theme.section-gap - (root.choosing-lab ? 0px : Theme.outer-gap) + max(0, root.mod-paths.length - 1) * Theme.mod-height)
+                    : (root.choosing-lab || root.lab-setup) && root.mod-error == "" ? Theme.frame-lab-dialog-height : Theme.mods-height, root.height - Theme.dialog-span);
                 x: (root.width - self.width)/2;
                 y: (root.height - self.height)/2;
                 border-radius: Theme.dialog-radius;
@@ -1105,11 +1278,18 @@ export component MainWindow inherits Window {
                     spacing: Theme.dialog-gap;
                     Text { text: Locale.text("MKX HUB    /    СОВМЕСТИМОСТЬ", "MKX HUB    /    COMPATIBILITY"); color: Theme.gold; font-size: Theme.label-size; letter-spacing: Theme.label-spacing; }
                     Text { text: root.mod-error != "" ? Locale.text("Не удалось подготовить игру", "Could not prepare the game")
+                            : root.mod-group ? Locale.text("Возможна несовместимость модов", "Mod compatibility untested")
                             : root.frame-lab-only ? Locale.text("Обнаружен MKX Frame Lab 1.0", "MKX Frame Lab 1.0 detected")
                             : root.frame-lab-detected ? Locale.text("MKX Frame Lab 1.0 и другие моды", "MKX Frame Lab 1.0 and other mods")
                             : Locale.text("Обнаружены сторонние моды", "Third-party mods detected");
                         color: Theme.text; font-size: Theme.title-size; font-weight: Theme.semibold; }
                     Text { text: root.mod-error != "" ? Locale.text("Подключение приостановлено. Проверьте файлы и откройте лаунчер заново.", "Connection paused. Check the files and reopen the launcher.")
+                            : root.mod-group ? (root.choosing-lab
+                                ? Locale.text("Хаб оставит все моды включёнными. Игра может вылететь, а запись или оверлей могут не работать. Если это случится, закройте MKX и отключайте моды по одному.", "The hub will keep your mods enabled. MKX may crash, and recording or the overlay may not work. If that happens, close MKX and disable mods one at a time.")
+                                : (root.mods-need-loader
+                                   ? Locale.text("Хаб установит загрузчик и настроит связь с MKX. Моды будут загружаться и при старте игры из Steam.", "The hub will install the loader and connect to MKX. Mods will also load when you start the game from Steam.")
+                                   : Locale.text("Хаб настроит связь с игрой, оставив текущий загрузчик и моды. Их совместная работа не проверена.", "The hub will connect to MKX and keep the existing loader and mods. Compatibility has not been tested.")))
+                              + Locale.text(" Не играйте с модами по сети.", " Stay offline with mods.")
                             : root.can-join-lab ? Locale.text("С Frame Lab можно тренироваться и разбирать повторы. Не играйте с модом по сети. Для сетевой игры закройте MKX и запустите её из хаба, выбрав «Без Frame Lab». После выхода из игры хаб вернёт отключённый мод.", "Use Frame Lab for practice and replays. Do not play online with the mod. Close MKX and restart it from the hub by choosing “Without Frame Lab” first. The hub restores the disabled mod when MKX closes.")
                             : root.lab-setup ? (root.mods-need-loader
                                 ? Locale.text("Хаб установит загрузчик и подключится к игре. Frame Lab будет загружаться и при запуске из Steam. ", "The hub will install the loader and connect to MKX. Frame Lab will also load when you start the game from Steam. ")
@@ -1151,19 +1331,30 @@ export component MainWindow inherits Window {
                     }
                     if root.game-running: Status { text: Locale.text("Сначала закройте игру.", "Close the game first."); color: Theme.gold; }
                     HorizontalBox {
-                        padding: 0;
+                        padding: 0; spacing: Theme.gap;
                         Rectangle { horizontal-stretch: 1; }
                         if root.mod-error != "" && root.mod-backup != "": DialogButton {
                             text: Locale.text("Скопировать путь к резерву", "Copy backup folder path");
                             clicked => { compatibility.copy-result = root.copy-text(root.mod-backup) ? 1 : -1; }
                         }
-                        exit-mods := DialogButton { visible: !root.lab-setup; init => { if !root.lab-setup { self.focus(); } } text: root.choosing-lab && root.mod-error == "" ? Locale.text("Отмена", "Cancel") : Locale.text("Выйти", "Exit"); clicked => { root.cancel-dialog(); } }
+                        if root.manager-enabled && (root.mod-group || !root.choosing-lab) && root.session-owner && root.mod-error == "": DialogButton {
+                            init => {if root.mod-group && !root.choosing-lab {self.focus();}}
+                            text: Locale.text("Управлять модами", "Manage mods");
+                            clicked => { root.manager-action("manage",-1); }
+                        }
+                        exit-mods := DialogButton { visible: !root.lab-setup; init => { if !root.lab-setup && (!root.mod-group || root.choosing-lab || root.mod-error != "") { self.focus(); } } text: root.choosing-lab && root.mod-error == "" ? Locale.text("Отмена", "Cancel") : Locale.text("Выйти", "Exit"); clicked => { root.cancel-dialog(); } }
+                        if root.mod-error == "" && root.mod-group: DialogButton {
+                            text: root.choosing-lab ? Locale.text("Запустить вместе", "Launch together") : Locale.text("Настроить связь", "Set up");
+                            enabled: !root.game-running;
+                            primary: true;
+                            clicked => { root.confirm-mods(true); }
+                        }
                         if root.mod-error == "" && root.can-join-lab: DialogButton {
                             text: Locale.text("С Frame Lab", "With Frame Lab");
                             enabled: !root.game-running;
                             clicked => { root.confirm-mods(true); }
                         }
-                        if root.mod-error == "": DialogButton {
+                        if root.mod-error == "" && !root.mod-group: DialogButton {
                             init => { if root.lab-setup { self.focus(); } }
                             text: root.lab-setup ? Locale.text("Продолжить", "Continue")
                                 : root.can-join-lab ? Locale.text("Без Frame Lab", "Without Frame Lab")
@@ -1476,10 +1667,16 @@ export component MainWindow inherits Window {
                 activate => { root.navigate(Section.profile); }
             }
             MenuItem {
-                text: Locale.text("История матчей", "Match History");
+                text: root.short-header ? Locale.text("История", "History") : Locale.text("История матчей", "Match History");
                 selected: root.section == Section.archive;
                 accessible-description: self.selected ? Locale.text("Текущий раздел", "Current section") : "";
                 activate => { root.navigate(Section.archive); }
+            }
+            if root.manager-enabled: MenuItem {
+                text: Locale.text("Моды", "Mods");
+                selected: root.section == Section.mods;
+                accessible-description: self.selected ? Locale.text("Текущий раздел", "Current section") : "";
+                activate => { root.navigate(Section.mods); }
             }
             MenuItem {
                 text: Locale.text("Настройки", "Settings");
@@ -1488,7 +1685,7 @@ export component MainWindow inherits Window {
                 activate => { root.navigate(Section.settings); }
             }
             MenuItem {
-                text: root.about-pending ? Locale.text("О программе…", "About…") : Locale.text("О программе", "About");
+                text: root.short-header ? Locale.text("О хабе", "About") : root.about-pending ? Locale.text("О программе…", "About…") : Locale.text("О программе", "About");
                 selected: root.section == Section.about;
                 accessible-description: self.selected ? Locale.text("Текущий раздел", "Current section") : "";
                 activate => { root.navigate(Section.about); }
@@ -1499,7 +1696,7 @@ export component MainWindow inherits Window {
                 height: Theme.control-height;
                 label: root.launch-label;
                 available: root.can-launch;
-                waiting: root.preparing && root.slow-start;
+                waiting: (root.preparing && root.slow-start) || root.manager-busy;
                 activate => { root.launch(); }
             }
             account-switcher := AccountButton {
@@ -1515,6 +1712,28 @@ export component MainWindow inherits Window {
 
         rule := Rectangle { height: Theme.stroke; background: Theme.masthead-rule; }
 
+        if root.manager-enabled && root.section == Section.mods: ModPanel {
+            installed: root.manager-installed;
+            library: root.manager-library;
+            found: root.game-found;
+            steam-profile: root.viewer != "";
+            preparing:root.preparing;
+            can-locate: root.session-owner && root.can-open && !root.switching;
+            locate => { root.settings-tab = 0; root.navigate(Section.settings); }
+            owner: root.session-owner;
+            ready: root.game-found && root.asset-dir != "" && root.session-owner;
+            locked: root.game-starting || root.game-running;
+            editable: root.manager-can-edit;
+            saved: root.manager-saved;
+            busy: root.manager-busy;
+            progress: root.manager-task;
+            recovery: root.manager-recovery;
+            active: root.manager-active;
+            manual: root.manager-manual;
+            previous: root.manager-previous;
+            paused: root.manager-paused;
+            action(key,n) => {root.manager-action(key,n);}
+        }
         if root.section == Section.game: home := ProfileHome {
             backdrop: root.backdrop;
             dark: root.dark-backdrop;
@@ -1578,7 +1797,7 @@ export component MainWindow inherits Window {
                         height: root.height < Theme.home-short ? Theme.control-height : Theme.home-play-height;
                         label: root.launch-label;
                         available: root.can-launch;
-                        waiting: root.preparing && root.slow-start;
+                        waiting: (root.preparing && root.slow-start) || root.manager-busy;
                         activate => { root.launch(); }
                     }
                 }
@@ -1681,7 +1900,8 @@ export component MainWindow inherits Window {
             compact: root.height <= Theme.about-compact-height || root.width <= Theme.about-compact-width;
             centered: !root.game-found || root.about-failed;
             sky: root.about-sky;
-            color-sky: root.about-color;
+            // A cached color layer can outlive the lighting setting.
+            color-sky: root.living-color ? root.about-color : root.empty-sky;
             layout: self.centered ? AboutLayout.moon : root.about-sky.width > 0 ? root.about-layout : root.preferred-layout();
             identity: root.about-identity;
             mark: self.use-dragon ? root.scale-mark(root.dragon, round(self.mark-width / 1phx)) : root.dragon;
@@ -1739,8 +1959,14 @@ export component MainWindow inherits Window {
                         warning: !root.ready-to-watch;
                         description: root.game-found && root.asset-dir == "" ? Locale.text("Для этой версии недоступны автозапись, просмотр и оверлей. Записи можно открыть вручную.", "Auto-recording, playback and overlay are unavailable for this version. You can still browse recordings.")
                             : !root.game-found && root.session-owner ? Locale.text("Без игры можно открыть запись и посмотреть сведения о матче. Для воспроизведения нужна игра.", "You can open a recording and view match details without the game. Playback requires the game.")
+                            : !root.session-owner ? Locale.text("Закройте другую копию хаба и откройте эту заново.", "Exit the other hub instance, then reopen this one.")
+                            : root.manager-recovery ? Locale.text("В разделе «Моды» нажмите «Проверить изменения».", "Select Review changes in Mods.")
+                            : root.manager-paused ? Locale.text("Функции хаба на паузе. Нажмите «Включить» или откройте «Моды». Привязка игры не менялась.", "Hub features are paused. Select Resume or open Mods. The game binding is unchanged.")
+                            : root.manager-enabled && !root.connected ? Locale.text("Нажмите «Настроить связь» для записи и оверлея. При необходимости хаб установит загрузчик.", "Select Set up to enable recording and the overlay. The hub installs a loader if needed.")
+                            : root.manager-active && root.connected && !root.game-running ? Locale.text("Связь настроена. Чтобы отключить её или сменить папку, сначала отключите моды из библиотеки.", "Connected. Disable library mods before disconnecting or changing the game folder.")
+                            : root.manager-enabled && root.lab-pending ? Locale.text("Связь настроена. Перед запуском хаб покажет список включённых модов.", "Connected. The hub lists enabled mods before launch.")
                             : root.lab-pending ? Locale.text("При запуске MKX выберите, использовать ли Frame Lab.", "Choose whether to use Frame Lab when starting MKX.")
-                            : !root.can-record ? Locale.text("Автозапись недоступна в этом окне.", "Auto-recording is unavailable in this window.")
+                            : !root.can-record ? Locale.text("Запись приостановлена. Проверьте подключение и список модов.", "Recording paused. Check the game connection and your mods.")
                             : root.game-running && root.plugin-error != "" ? root.plugin-error
                             : !root.plugin-active && root.binding-error != "" ? root.binding-error
                             : !root.connected && !root.plugin-active ? Locale.text("Для просмотра записей, автозаписи и оверлея нажмите «Настроить связь». Если загрузчика нет, лаунчер установит его в папку игры.", "Select Set up for playback, auto-recording and the overlay. If needed, the launcher installs the loader in the game folder.")
@@ -1748,8 +1974,8 @@ export component MainWindow inherits Window {
                             : root.plugin-active ? Locale.text("Игра на связи. Просмотр записей доступен.", "Game connected. Playback is available.")
                             : Locale.text("Связь настроена.", "Game integration is ready.");
                         SettingButton {
-                            text: root.connected ? Locale.text("Отключить связь", "Disconnect") : Locale.text("Настроить связь", "Set up");
-                            enabled: !root.frame-lab-active && root.game-found && !root.game-running && !root.game-starting && root.session-owner && (root.can-record || root.connected) && (!root.mods-suspended || !root.connected);
+                            text: root.manager-paused ? Locale.text("Включить","Resume") : root.connected ? Locale.text("Отключить связь", "Disconnect") : Locale.text("Настроить связь", "Set up");
+                            enabled: !root.frame-lab-active && root.game-found && !root.game-running && !root.game-starting && root.session-owner && (root.can-record || root.connected || root.manager-enabled) && !root.manager-busy && (!root.manager-active || root.manager-paused || !root.connected) && (!root.mods-suspended || !root.connected);
                             clicked => { root.toggle-plugin(false); }
                         }
                     }
@@ -1761,6 +1987,7 @@ export component MainWindow inherits Window {
                         available:root.session-owner && !root.start-checking && !root.switching && (root.start-with-game || (root.connected && root.binding-error=="" && root.can-record && !root.mods-suspended && !root.frame-lab-detected));
                         highlight:root.start-with-game && (root.start-needs-review || root.mods-suspended || root.frame-lab-detected);
                         description:root.start-checking ? Locale.text("Проверяем файлы хаба…","Checking hub files…")
+                            : root.manager-paused ? Locale.text("Для автозапуска включите функции хаба на вкладке «Моды».","Resume hub features on the Mods tab to enable automatic startup.")
                             : !root.connected ? Locale.text("Сначала настройте связь с игрой.","Set up game integration first.")
                             : root.mods-suspended || root.frame-lab-detected ? Locale.text("При наличии модов сначала откройте хаб и выберите режим запуска игры.","With mods installed, open the hub first and choose how to launch the game.")
                             : root.start-needs-review ? Locale.text("Автозапуск приостановлен. Выключите и снова включите настройку для этой копии хаба.","Startup paused. Turn this option off and on again for this copy of the hub.")
@@ -1790,7 +2017,8 @@ export component MainWindow inherits Window {
                         active: root.overlay-enabled;
                         change(on) => { root.configure-overlay(on, root.overlay-digit); }
                         description: !root.ready-to-watch ? root.unavailable : Locale.text("Нажмите сочетание клавиш или RS/R3. В бою доступен только просмотр.", "Use the shortcut or press RS/R3. Read only during fights.");
-                        ComboBox {
+                        if root.lab-layout: SessionKey { width: Theme.action-width; key: root.lab-keys[10]; }
+                        if !root.lab-layout: ComboBox {
                             width: Theme.action-width;
                             enabled: !root.switching;
                             model: ["Ctrl + 0", "Ctrl + 1", "Ctrl + 2", "Ctrl + 3", "Ctrl + 4", "Ctrl + 5", "Ctrl + 6", "Ctrl + 7", "Ctrl + 8", "Ctrl + 9"];
@@ -1804,7 +2032,7 @@ export component MainWindow inherits Window {
                         }
                         SettingButton {
                             text: Locale.text("Вернуть Ctrl + 1", "Reset to Ctrl + 1");
-                            enabled: !root.switching && root.overlay-digit != 1;
+                            enabled: !root.switching && !root.lab-layout && root.overlay-digit != 1;
                             clicked => { root.configure-overlay(root.overlay-enabled, 1); }
                         }
                     }
@@ -1812,7 +2040,8 @@ export component MainWindow inherits Window {
                         row-height: groups.row-height;
                         label: Locale.text("Справка по клавишам", "Shortcut help");
                         description: Locale.text("В меню, повторах и офлайн-тренировке. Требуется встроенный оверлей.", "In menus, replays and offline practice. Requires the in-game overlay.");
-                        FunctionKey {
+                        if root.lab-layout: SessionKey { width: Theme.action-width; key: root.lab-keys[9]; }
+                        if !root.lab-layout: FunctionKey {
                             owners: root.key-owners;
                             number: root.help-key;
                             width: Theme.action-width;
@@ -1823,12 +2052,12 @@ export component MainWindow inherits Window {
                     }
                     Setting {
                         label: Locale.text("Клавиши просмотра", "Replay controls");
-                        description: Locale.text("Скорость можно менять и в тренировке. Если выбрать занятую клавишу, действия обменяются клавишами.", "Speed also works in practice. Choosing an assigned key swaps the shortcuts.");
+                        description: root.lab-layout ? Locale.text("С оригинальным Frame Lab действуют временные клавиши. Ваши настройки вернутся при запуске без мода.", "Original Frame Lab uses a temporary layout. Start without it to use your saved keys.") : Locale.text("Скорость можно менять и в тренировке. Если выбрать занятую клавишу, действия обменяются клавишами.", "Speed also works in practice. Choosing an assigned key swaps the shortcuts.");
                         Rectangle { width: Theme.action-width; }
                         SettingButton {
                             icon: @image-url("../../crates/ui/reset.svg");
                             text: Locale.text("Сбросить 5 клавиш", "Reset 5 keys");
-                            enabled: !root.switching && (root.slower != 5 || root.normal != 6 || root.faster != 7 || root.pause-key != 8 || root.step-key != 9);
+                            enabled: !root.switching && !root.lab-layout && (root.slower != 5 || root.normal != 6 || root.faster != 7 || root.pause-key != 8 || root.step-key != 9);
                             clicked => { root.bind-key(false, -1, 0); }
                         }
                     }
@@ -1850,7 +2079,8 @@ export component MainWindow inherits Window {
                                 color: Theme.text;
                                 font-weight: Theme.semibold;
                             }
-                            FunctionKey {
+                            if root.lab-layout: SessionKey { width: parent.width; key: root.lab-keys[i]; }
+                            if !root.lab-layout: FunctionKey {
                                 width: parent.width;
                                 height: Theme.setting-control;
                                 owners: root.key-owners;
@@ -1863,12 +2093,12 @@ export component MainWindow inherits Window {
                     }
                     Setting {
                         label: Locale.text("Фреймдата", "Frame data");
-                        description: Locale.text("В повторе с информацией и в офлайн-тренировке. Занятые сочетания меняются местами.", "In replays with info enabled and in offline practice. Assigned shortcuts swap places.");
+                        description: root.lab-layout ? Locale.text("В повторе с информацией и в офлайн-тренировке.", "In replays with info enabled and in offline practice.") : Locale.text("В повторе с информацией и в офлайн-тренировке. Занятые сочетания меняются местами.", "In replays with info enabled and in offline practice. Assigned shortcuts swap places.");
                         Rectangle { width: Theme.action-width; }
                         SettingButton {
                             icon: @image-url("../../crates/ui/reset.svg");
                             text: Locale.text("Сбросить 4 сочетания", "Reset 4 shortcuts");
-                            enabled: !root.switching && root.hud-keys-custom;
+                            enabled: !root.switching && !root.lab-layout && root.hud-keys-custom;
                             clicked => { root.bind-key(true, -1, 0); }
                         }
                     }
@@ -1882,7 +2112,8 @@ export component MainWindow inherits Window {
                         label: binding.name;
                         description: binding.hint;
                         Rectangle { width: Theme.action-width; }
-                        FunctionKey {
+                        if root.lab-layout: SessionKey { width: Theme.action-width; key: root.lab-keys[5 + i]; }
+                        if !root.lab-layout: FunctionKey {
                             ctrl: true;
                             owners: root.hud-owners;
                             width: Theme.action-width;
@@ -2621,7 +2852,8 @@ export component MainWindow inherits Window {
         border-color: Theme.accent;
         background: Theme.drop-scrim;
         Text {
-            text: root.drag-count == 1 ? Locale.text("Отпустите файл, чтобы открыть запись", "Drop the file to open the replay") : Locale.text("Перетащите одну запись за раз", "Drop one replay at a time");
+            text: root.drag-mods ? Locale.text("Отпустите файлы, чтобы проверить моды", "Drop files to review mods")
+                : root.drag-count == 1 ? Locale.text("Отпустите файл, чтобы открыть запись", "Drop the file to open the replay") : Locale.text("Перетащите одну запись за раз", "Drop one replay at a time");
             color: Theme.accent;
             font-size: Theme.title-size;
             font-weight: Theme.semibold;

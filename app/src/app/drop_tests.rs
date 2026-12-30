@@ -1,4 +1,5 @@
 use super::*;
+use slint::platform::update_timers_and_animations as tick;
 use std::fs;
 
 fn finish(ui: &MainWindow) {
@@ -49,14 +50,16 @@ fn preview_dropped_recordings() {
     assert_eq!(ui.get_drag_count(), 2);
     send(DroppedFile(native.clone()));
     send(DroppedFile(bad.clone()));
+    tick();
     assert!(!ui.get_opening());
     assert!(ui.get_toast_text().contains("одну запись"));
 
     ui.invoke_dismiss_notice(ui.get_toast_id());
     ui.set_edit_file("busy.mkxr".into());
     send(DroppedFile(native.clone()));
-    assert!(!ui.get_opening());
     ui.set_edit_file(SharedString::default());
+    tick();
+    assert!(!ui.get_opening());
     send(DroppedFile(bad.clone()));
     finish(&ui);
     assert!(ui.get_preview_title().is_empty());
@@ -65,6 +68,8 @@ fn preview_dropped_recordings() {
 
     send(HoveredFile(native.clone()));
     send(DroppedFile(native));
+    tick();
+    assert!(ui.get_opening());
     send(DroppedFile(bad.clone()));
     finish(&ui);
     assert!(ui.get_preview_title().contains("Оригинальная запись"));
@@ -180,4 +185,160 @@ fn preview_dropped_recordings() {
     assert_eq!(fs::read(incoming.join("good.mkxr")).unwrap(), original);
     assert!(ui.get_toast_text().contains("Добавлено: 1"));
     assert!(ui.get_toast_text().contains("Ошибок: 1"));
+}
+
+#[test]
+fn drop_one_selection_for_preview() {
+    use WindowEvent::{DroppedFile, HoveredFile};
+    use drops::Selection::Replay;
+
+    let window = install_test_window();
+    let ui = MainWindow::new().unwrap();
+    notices::install(&ui);
+    ui.set_animations(false);
+    ui.set_manager_enabled(cfg!(feature = "mod-manager"));
+    ui.set_game_found(true);
+    ui.set_asset_dir("Asset".into());
+    ui.set_session_owner(true);
+    ui.show().unwrap();
+    window.set_size(slint::PhysicalSize::new(900, 520));
+
+    let previews = Rc::new(RefCell::new(Vec::new()));
+    let capture = previews.clone();
+    let mut handler = drops::handler(&ui, move |_, selection| {
+        capture.borrow_mut().push(selection)
+    });
+    let mut send = |event| handler(ui.window(), &event);
+    let replay = PathBuf::from("Матч.MKXR");
+    for section in [
+        Section::Game,
+        Section::Archive,
+        Section::Settings,
+        Section::Profile,
+        Section::About,
+        #[cfg(feature = "mod-manager")]
+        Section::Mods,
+    ] {
+        ui.set_section(section);
+        tick();
+        send(HoveredFile(replay.clone()));
+        assert_eq!(ui.get_drag_count(), 1);
+        assert!(!ui.get_drag_mods());
+        send(DroppedFile(replay.clone()));
+        send(DroppedFile(replay.clone()));
+        tick();
+        assert_eq!(previews.take(), [Replay(replay.clone())]);
+    }
+
+    #[cfg(feature = "mod-manager")]
+    mod_selections(&ui, &previews, send);
+    ui.hide().unwrap();
+}
+
+#[cfg(feature = "mod-manager")]
+fn mod_selections(
+    ui: &MainWindow,
+    previews: &RefCell<Vec<drops::Selection>>,
+    mut send: impl FnMut(WindowEvent) -> EventResult,
+) {
+    use WindowEvent::{DroppedFile, HoveredFile, HoveredFileCancelled};
+    use drops::Selection::Mods;
+
+    assert!(ui.get_manager_can_import());
+    for path in ["Мой мод.zip", "Папка мода", "Skin.xxx"].map(PathBuf::from) {
+        send(HoveredFile(path.clone()));
+        send(HoveredFile(path.clone()));
+        assert!(ui.get_drag_mods());
+        assert_eq!(ui.get_drag_count(), 1);
+        send(DroppedFile(path.clone()));
+        assert_eq!(ui.get_drag_count(), 0);
+        assert!(!ui.get_drag_mods());
+        tick();
+        assert_eq!(previews.take(), [Mods(vec![path])]);
+    }
+
+    let files = ["Plugin.asi", "Plugin.ini", "Core.dll"].map(PathBuf::from);
+    for hover in [false, true] {
+        if hover {
+            for path in &files {
+                send(HoveredFile(path.clone()));
+            }
+            assert!(ui.get_drag_mods());
+        }
+        for path in &files {
+            send(DroppedFile(path.clone()));
+        }
+        send(DroppedFile(files[0].clone()));
+        assert!(previews.borrow().is_empty());
+        tick();
+        assert_eq!(previews.take(), [Mods(files.to_vec())]);
+    }
+
+    let plugin = files[0].clone();
+    send(HoveredFile(plugin.clone()));
+    send(HoveredFileCancelled);
+    assert!(!ui.get_drag_mods());
+    assert_eq!(ui.get_drag_count(), 0);
+    send(DroppedFile(plugin.clone()));
+    send(HoveredFileCancelled);
+    tick();
+    assert!(previews.borrow().is_empty());
+    let replay = PathBuf::from("Матч.MKXR");
+    for pair in [[replay.clone(), plugin.clone()], [plugin.clone(), replay]] {
+        for path in pair {
+            send(DroppedFile(path));
+        }
+        tick();
+        assert!(previews.borrow().is_empty());
+        assert!(ui.get_toast_text().contains(".mkxr"));
+        ui.invoke_dismiss_notice(ui.get_toast_id());
+    }
+    send(HoveredFile(plugin.clone()));
+    send(HoveredFile(files[1].clone()));
+    send(DroppedFile(plugin.clone()));
+    tick();
+    assert!(previews.borrow().is_empty());
+    assert!(!ui.get_toast_text().is_empty());
+    ui.invoke_dismiss_notice(ui.get_toast_id());
+    for i in 0..257 {
+        send(DroppedFile(format!("file-{i}.xxx").into()));
+    }
+    tick();
+    assert!(previews.borrow().is_empty());
+    assert!(!ui.get_toast_text().is_empty());
+    ui.invoke_dismiss_notice(ui.get_toast_id());
+
+    // Returning to the original tab or clearing a busy state must not
+    // resurrect a drag started before that transition.
+    for change in [
+        |ui: &MainWindow, active: bool| {
+            ui.set_section(if active { Section::Game } else { Section::Mods })
+        },
+        |ui: &MainWindow, active| ui.set_manager_prompt(active),
+        |ui: &MainWindow, active| ui.set_manager_busy(active),
+        |ui: &MainWindow, active| ui.set_game_starting(active),
+        |ui: &MainWindow, active| ui.set_game_running(active),
+        |ui: &MainWindow, active| ui.set_manager_recovery(active),
+    ] {
+        let epoch = ui.get_mod_drag_epoch();
+        send(HoveredFile(plugin.clone()));
+        change(ui, true);
+        tick();
+        assert!(!ui.get_manager_can_import());
+        change(ui, false);
+        tick();
+        assert_ne!(ui.get_mod_drag_epoch(), epoch);
+        assert!(ui.get_manager_can_import());
+        send(DroppedFile(plugin.clone()));
+        tick();
+        assert!(previews.borrow().is_empty());
+
+        send(DroppedFile(plugin.clone()));
+        change(ui, true);
+        tick();
+        assert!(previews.borrow().is_empty());
+        change(ui, false);
+        tick();
+        ui.invoke_dismiss_notice(ui.get_toast_id());
+    }
 }

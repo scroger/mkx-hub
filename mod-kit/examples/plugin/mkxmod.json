@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "studio.blue",
+  "name": "Blue plugin with settings",
+  "author": "Northern Studio",
+  "description": "Adds a blue visual theme.\n\nIncludes a settings file.",
+  "homepage": "https://example.org/mods/blue",
+  "download": "https://example.org/mods/blue/files",
+  "online": "untested",
+  "version": "1.0",
+  "requires_runtime": [
+    "asi_loader"
+  ],
+  "compatibility_note": "Use the supplied StudioBlue.ini with the standard controls.",
+  "files": [
+    {
+      "source": "files/StudioBlue.asi",
+      "target": "Binaries/Retail/StudioBlue.asi",
+      "action": "add"
+    },
+    {
+      "source": "files/StudioBlue.ini",
+      "target": "Binaries/Retail/StudioBlue.ini",
+      "action": "add"
+    },
+    {
+      "source": "files/StudioBlue_core.dll",
+      "target": "Binaries/Retail/StudioBlue_core.dll",
+      "action": "add"
+    }
+  ]
+}

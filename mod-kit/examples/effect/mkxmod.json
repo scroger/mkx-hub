@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "id": "studio.effect",
+  "name": "Color effect",
+  "online": "untested",
+  "version": "1.0",
+  "requires_runtime": [
+    "asi_loader",
+    "3dmigoto"
+  ],
+  "files": [
+    {
+      "source": "files/d3dx.ini",
+      "target": "Binaries/Retail/d3dx.ini",
+      "action": "add"
+    },
+    {
+      "source": "files/Color.hlsl",
+      "target": "Binaries/Retail/ShaderFixes/Color.hlsl",
+      "action": "add"
+    }
+  ]
+}

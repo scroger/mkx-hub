@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "id": "studio.slot",
+  "name": "New costume slot",
+  "online": "untested",
+  "version": "1.0",
+  "files": [
+    {
+      "source": "files/CHAR_Example_X.xxx",
+      "target": "Asset/CHAR_Example_X.xxx",
+      "action": "add"
+    },
+    {
+      "source": "files/CHAR_Example_X.tfc",
+      "target": "Asset/CHAR_Example_X.tfc",
+      "action": "add"
+    },
+    {
+      "source": "files/CHAR_Example_X_ScriptAssets.xxx",
+      "target": "Asset/CHAR_Example_X_ScriptAssets.xxx",
+      "action": "add"
+    },
+    {
+      "source": "files/CHAR_Example_X.mko",
+      "target": "MKScript/CHAR_Example_X.mko",
+      "action": "add"
+    }
+  ]
+}

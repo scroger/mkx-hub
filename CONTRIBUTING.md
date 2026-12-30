@@ -36,7 +36,7 @@ vulnerability* on the Security tab instead of a public issue.
   changing animations.
 - **Prioritize performance.** Compare frame times, input latency, memory use and build
   size under the same conditions. A modest increase in memory or size is acceptable
-  for a measured speedup. The EXE, ASI and bundled loader together must fit within 37 MiB before compression.
+  for a measured speedup. The EXE, ASI and bundled loader together must fit within 42 MiB before compression.
 
 - **Your own code only.** Do not copy code from other projects, including other MKX mods.
   New dependencies must have a GPL-3.0-compatible license (checked by `cargo-deny` in CI).

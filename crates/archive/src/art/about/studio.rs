@@ -2,6 +2,8 @@
 //! The launcher draws one still in its artwork worker, never in the game.
 mod actors;
 mod feature;
+mod hat;
+mod mask_floor;
 mod math;
 mod mesh;
 mod raster;
@@ -376,6 +378,15 @@ pub(super) fn render(
     pixels: &mut [u8],
     mut alternate: Option<&mut [u8]>,
 ) -> Option<()> {
+    if matches!(
+        choice.scene,
+        super::Scene::MaskFloor | super::Scene::MaskFloorGoro
+    ) {
+        return mask_floor::render(folder, width, height, choice, pixels, alternate);
+    }
+    if choice.scene == super::Scene::Hat {
+        return hat::render(folder, width, height, choice, pixels, alternate);
+    }
     if matches!(choice.scene, super::Scene::Versus | super::Scene::Smoke) {
         return feature::render(folder, width, height, choice, pixels, alternate);
     }
@@ -476,6 +487,85 @@ mod tests {
 
     #[test]
     #[ignore = "requires MKX_ASSET_DIR"]
+    fn arena_stills_keep_their_own_materials_and_variants() {
+        let path = std::env::var_os("MKX_ASSET_DIR").unwrap();
+        let folder = Path::new(&path);
+        let draw = |scene, bloody, color| {
+            let pick = Choice {
+                scene,
+                bloody,
+                color,
+                rocker: false,
+                sleigh: false,
+                close: false,
+            };
+            let mut px = vec![0; 640 * 360 * 3];
+            assert_eq!(compose(folder, 640, 360, pick, &mut px), Some(scene));
+            px
+        };
+        for color in [false, true] {
+            let original = draw(Scene::Mask, false, color);
+            assert!(original == draw(Scene::Mask, true, color));
+            let clean = draw(Scene::MaskFloor, false, color);
+            let rare = draw(Scene::MaskFloor, true, color);
+            let goro = draw(Scene::MaskFloorGoro, false, color);
+            let combined = draw(Scene::MaskFloorGoro, true, color);
+            // Blood changes the foreground, a new silhouette the background.
+            // Neither draw can erase the other or move the mask.
+            let mut stains = 0;
+            let mut silhouette = 0;
+            for ((plain, marked), (guest, both)) in
+                clean.iter().zip(&rare).zip(goro.iter().zip(&combined))
+            {
+                if plain != marked && guest != both {
+                    stains += 1;
+                }
+                if plain != guest && marked != both {
+                    silhouette += 1;
+                }
+            }
+            assert!(stains > 150 && silhouette > 150);
+            assert!(original != clean);
+            assert!(clean.iter().zip(&rare).filter(|(a, b)| a != b).count() > 150);
+            let hat = draw(Scene::Hat, false, color);
+            assert!(hat != clean && hat == draw(Scene::Hat, true, color));
+            if !color {
+                for pixels in [&clean, &rare, &goro, &combined, &hat] {
+                    // The mask’s charcoal base has a slight cool tint.
+                    assert!(
+                        pixels
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .all(|p| p[0].abs_diff(p[1]) <= 4
+                                && p[0].abs_diff(p[2]) <= 4
+                                && p[1].abs_diff(p[2]) <= 4)
+                    );
+                }
+            }
+        }
+        let rgb = draw(Scene::Smoke, false, true);
+        // Check the visor and the illuminated leg separately.
+        for (x, y, w, h) in [(390, 216, 62, 70), (476, 50, 80, 54)] {
+            let red = rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(n, p)| {
+                    (x..x + w).contains(&(n % 640))
+                        && (y..y + h).contains(&(n / 640))
+                        && p[0] > 150
+                        && p[1] < 100
+                        && p[2] < 80
+                })
+                .count();
+            assert!(red >= 4, "no red emitter at {x},{y}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires MKX_ASSET_DIR"]
     fn installed_scenes_and_variants() {
         let dir = std::env::var_os("MKX_ASSET_DIR").unwrap();
         let folder = Path::new(&dir);
@@ -485,6 +575,7 @@ mod tests {
                 scene,
                 close,
                 rocker,
+                bloody: false,
                 color,
                 sleigh,
             };

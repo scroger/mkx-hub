@@ -42,6 +42,7 @@ tempfile = "3"
 ab_glyph = { version = "0.2.33", optional = true }
 
 [features]
+mod-manager = []
 replay-hud = ["dep:ab_glyph", "windows/Win32_Graphics_Direct3D11", "windows/Win32_Graphics_Dxgi_Common", "windows/Win32_Graphics_Direct3D", "windows/Win32_Graphics_Direct3D_Fxc"]
 in-game-overlay = ["replay-hud", "dep:imgui"]
 

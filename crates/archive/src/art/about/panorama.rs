@@ -19,6 +19,7 @@ impl Panorama {
         height: usize,
         pixels: &mut [u8],
         reveal: Option<&mut [u8]>,
+        color: bool,
     ) -> Option<()> {
         let vista = decode_rows(folder, &VISTA, 1024)?;
         let bridge = decode_rows(folder, &BRIDGE, 512)?;
@@ -36,24 +37,26 @@ impl Panorama {
             }),
             sleigh: load_sleigh(folder, festive),
         };
-        if reveal.is_none() {
+        let target = if color {
+            pixels
+        } else if let Some(rgb) = reveal {
+            view.render(pixels, width, height, None);
+            rgb
+        } else {
             drop(vista);
             drop(bridge);
             drop(detail);
             view.render(pixels, width, height, None);
             return Some(());
-        }
-        view.render(pixels, width, height, None);
-        if let Some(target) = reveal {
-            for ch in 0..3 {
-                view.vista.channel(&vista, ch, false);
-                view.bridge.channel(&bridge, ch, true);
-                if let (Some((moon, stars)), Some((a, b))) = (&mut view.detail, &detail) {
-                    moon.channel(a, ch, false);
-                    stars.channel(b, ch, false);
-                }
-                view.render(target, width, height, Some(ch));
+        };
+        for ch in 0..3 {
+            view.vista.channel(&vista, ch, false);
+            view.bridge.channel(&bridge, ch, true);
+            if let (Some((moon, stars)), Some((a, b))) = (&mut view.detail, &detail) {
+                moon.channel(a, ch, false);
+                stars.channel(b, ch, false);
             }
+            view.render(target, width, height, Some(ch));
         }
         Some(())
     }

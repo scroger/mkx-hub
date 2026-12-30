@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "studio.details",
+  "name": "Costume details",
+  "online": "untested",
+  "version": "1.0",
+  "requires": [
+    "studio.base"
+  ],
+  "conflicts": [
+    "studio.blue"
+  ],
+  "compatibility_note": "Use the base costume from Studio Base 1.0.",
+  "files": [
+    {
+      "source": "files/Details.xxx",
+      "target": "Asset/Char_Sonya_A_ScriptAssets.xxx",
+      "action": "replace"
+    }
+  ]
+}

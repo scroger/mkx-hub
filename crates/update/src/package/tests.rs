@@ -82,7 +82,7 @@ fn binary_budget_includes_the_loader_and_accepts_the_exact_limit() {
             zip.start_file(format!("MKX-Hub-v1.2.3/{name}"), opt)
                 .unwrap();
             let size = match name {
-                "MKX-Hub.exe" => 32 * MIB,
+                "MKX-Hub.exe" => MAX_BINARIES - 5 * MIB,
                 "MKX-Hub.asi" => 3 * MIB,
                 "Ultimate-ASI-Loader.bin" => 2 * MIB + extra,
                 _ => 1,
