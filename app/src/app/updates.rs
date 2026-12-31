@@ -55,16 +55,14 @@ fn render(ui: &MainWindow, p: &Preferences) {
     } as i32);
     ui.set_updates_confirmed(p.confirmed);
     ui.set_update_beta(p.beta);
-    let version = match &p.outcome {
-        Outcome::Available(v) if mkx_update::release_url(v).is_some() => v.as_str(),
-        _ => "",
-    };
+    let version = p.available_version().unwrap_or_default();
     ui.set_release_version(version.into());
     ui.set_update_status(match p.outcome {
         Outcome::Never => 0,
         Outcome::Failed => 1,
         Outcome::Current => 2,
-        Outcome::Available(_) if version.is_empty() || p.failed_recheck => 1,
+        Outcome::Available(_) if p.failed_recheck => 1,
+        Outcome::Available(_) if version.is_empty() => 0,
         Outcome::Available(_) => 3,
         Outcome::Skipped => 4,
     });
@@ -111,6 +109,34 @@ fn save(ui: &MainWindow, s: &mut State, next: Preferences) -> bool {
     saved.is_ok()
 }
 
+// Keep in sync with the update-file states in MainWindow.
+const READY: i32 = 1;
+const DOWNLOAD_FAILED: i32 = 2;
+const READ_ONLY: i32 = 3;
+const AFTER_GAME: i32 = 4;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Work {
+    Catalog,
+    Resume,
+}
+
+fn work(p: &Preferences, start: u64, immediate: bool, busy: bool, waiting: bool) -> Option<Work> {
+    if p.due(start, immediate) && (!busy || immediate) {
+        return Some(Work::Catalog);
+    }
+    if waiting && !busy && p.mode == Mode::Auto && p.available_version().is_some() {
+        return Some(Work::Resume);
+    }
+    None
+}
+
+pub(super) fn resume_after_game(ui: &MainWindow) {
+    if ui.get_package_status() == AFTER_GAME && !ui.get_game_running() {
+        ui.invoke_check_updates(false);
+    }
+}
+
 pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) -> slint::Timer {
     ui.on_release_notes(notes);
     let root = super::settings::exe_dir();
@@ -119,7 +145,7 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) -> slint::Tim
     let p = &prefs.settings.updates;
     render(ui, p);
     if !ui.get_updates_readonly() && mkx_update::queued(&root, p) {
-        ui.set_package_status(1);
+        ui.set_package_status(READY);
     }
 
     drop(prefs);
@@ -146,11 +172,15 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) -> slint::Tim
         p.mode = mode;
         p.beta = beta;
         p.confirmed = true;
-        let changed = p.mode != current.mode || p.beta != current.beta;
+        let changed = !current.confirmed || p.mode != current.mode || p.beta != current.beta;
         if save(&ui, &mut s, p) && changed {
             ui.set_package_status(0);
             if !ui.get_updates_readonly() {
                 let _ = mkx_update::discard(&super::settings::exe_dir());
+            }
+            drop(s);
+            if mode != Mode::Off && !ui.get_preparing() {
+                ui.invoke_check_updates(true);
             }
         }
     });
@@ -215,7 +245,7 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) -> slint::Tim
             4 => Outcome::Skipped,
             _ => Outcome::Failed,
         };
-        p.record_check(now(), result, ui.get_package_status() == 1);
+        p.record_check(now(), result, ui.get_package_status() == READY);
         render(&ui, p);
         if !ui.get_updates_readonly()
             && !ui.get_switching()
@@ -227,13 +257,12 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) -> slint::Tim
     });
     let weak = ui.as_weak();
     let s = state.clone();
-    ui.on_check_updates(move |manual| {
+    ui.on_check_updates(move |immediate| {
         let Some(ui) = weak.upgrade() else { return };
         if ui.get_checking_updates()
             || ui.get_switching()
             || !ui.get_session_owner()
-            || ui.get_game_running()
-            || ui.get_game_starting()
+            || ui.get_preparing()
         {
             return;
         }
@@ -242,58 +271,91 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) -> slint::Tim
             p.mode = Mode::Notify;
         }
         let start = now();
-        if !p.due(start, manual) {
+        let busy = ui.get_game_running() || ui.get_game_starting();
+        let Some(job) = work(
+            &p,
+            start,
+            immediate,
+            busy,
+            ui.get_package_status() == AFTER_GAME,
+        ) else {
             return;
-        }
-        let ready = ui.get_package_status() == 1;
+        };
+        let ready = ui.get_package_status() == READY;
         ui.set_checking_updates(true);
         ui.set_update_save_failed(false);
         let weak = ui.as_weak();
         if std::thread::Builder::new()
             .name("release-check".into())
             .spawn(move || {
-                let result =
-                    mkx_update::check(&p, manual, start, || matches!(win::checked_pid(), Ok(None)));
-                let mut package_status = 0;
-                if ready && mkx_update::reusable(&super::settings::exe_dir(), &p, &result) {
-                    package_status = 1;
+                // Metadata only. A running game defers the package transfer, not discovery.
+                let result = match job {
+                    Work::Resume => p.outcome.clone(),
+                    Work::Catalog => mkx_update::check(&p, immediate, start, || true),
+                };
+                let root = super::settings::exe_dir();
+                let idle = || matches!(win::checked_pid(), Ok(None));
+                let package_status = if ready && mkx_update::reusable(&root, &p, &result) {
+                    READY
                 } else if let Outcome::Available(version) = &result
                     && p.mode == Mode::Auto
                 {
-                    let root = super::settings::exe_dir();
-                    if !crate::upgrade::writable(&root) {
-                        package_status = 3;
+                    if busy || !idle() {
+                        AFTER_GAME
+                    } else if !crate::upgrade::writable(&root) {
+                        READ_ONLY
                     } else {
-                        let _ = weak.upgrade_in_event_loop(|ui| ui.set_downloading(true));
-                        match mkx_update::download(&root, version, || {
-                            matches!(win::checked_pid(), Ok(None))
-                        }) {
+                        let found = version.clone();
+                        let _ = weak.upgrade_in_event_loop(move |ui| {
+                            ui.set_release_version(found.into());
+                            ui.set_package_status(0);
+                            ui.set_downloading(true);
+                        });
+                        match mkx_update::download(&root, version, idle) {
                             Ok(mut stage) => {
-                                package_status = if stage.queue(&root).is_ok() { 1 } else { 3 };
+                                if stage.queue(&root).is_ok() {
+                                    READY
+                                } else {
+                                    READ_ONLY
+                                }
                             }
-                            Err(_) => package_status = 2,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted || !idle() => {
+                                AFTER_GAME
+                            }
+                            Err(_) => DOWNLOAD_FAILED,
                         }
                     }
-                }
+                } else {
+                    0
+                };
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     if result != Outcome::Never {
-                        if package_status == 3 {
+                        if package_status == READ_ONLY {
                             ui.set_updates_readonly(true);
                         }
                         ui.set_package_status(package_status);
                     }
                     let mut version = String::new();
-                    let status = match result {
-                        Outcome::Never => 0,
-                        Outcome::Failed => 1,
-                        Outcome::Current => 2,
-                        Outcome::Available(v) => {
-                            version = v;
-                            3
+                    // Resuming only a transfer should not move the time of the catalog check.
+                    let status = if job == Work::Resume {
+                        0
+                    } else {
+                        match result {
+                            Outcome::Never => 0,
+                            Outcome::Failed => 1,
+                            Outcome::Current => 2,
+                            Outcome::Available(v) => {
+                                version = v;
+                                3
+                            }
+                            Outcome::Skipped => 4,
                         }
-                        Outcome::Skipped => 4,
                     };
                     ui.invoke_finish_check(status, version.into());
+                    // The game can exit while the request is still in flight.
+                    if busy && package_status == AFTER_GAME {
+                        resume_after_game(&ui);
+                    }
                 });
             })
             .is_err()
@@ -312,13 +374,73 @@ pub(super) fn install(ui: &MainWindow, state: &Rc<RefCell<State>>) -> slint::Tim
             }
         },
     );
-    let weak = ui.as_weak();
-    slint::Timer::single_shot(Duration::from_secs(15), move || {
-        if let Some(ui) = weak.upgrade() {
-            ui.invoke_check_updates(false);
-        }
-    });
     timer
+}
+
+#[test]
+fn startup_mode_changes_and_idle_downloads_are_independent_of_daily_polls() {
+    let mut p = Preferences {
+        confirmed: true,
+        checked: 10,
+        outcome: Outcome::Available("99.1.0".into()),
+        ..Default::default()
+    };
+    assert_eq!(work(&p, 11, true, false, false), Some(Work::Catalog));
+    assert_eq!(work(&p, 11, true, true, false), Some(Work::Catalog));
+    assert_eq!(work(&p, 11, false, false, false), None);
+    assert_eq!(work(&p, 11, false, true, true), None);
+    assert_eq!(work(&p, 11, false, false, true), Some(Work::Resume));
+    assert_eq!(work(&p, 86410, false, false, true), Some(Work::Catalog));
+    p.mode = Mode::Notify;
+    assert_eq!(work(&p, 11, false, false, true), None);
+    assert_eq!(work(&p, 11, true, false, false), Some(Work::Catalog));
+    p.mode = Mode::Off;
+    assert_eq!(work(&p, 11, true, false, true), None);
+    p.mode = Mode::Auto;
+    p.confirmed = false;
+    assert_eq!(work(&p, 11, true, false, true), None);
+}
+
+#[test]
+fn update_notices_survive_warnings_and_do_not_promise_unverified_installs() {
+    let _window = super::install_test_window();
+    let ui = MainWindow::new().unwrap();
+    ui.global::<crate::ui::Locale>().set_english(true);
+    ui.set_updates_confirmed(true);
+    ui.set_session_owner(true);
+    ui.set_release_version("99.1.0".into());
+    ui.set_update_mode(Mode::Auto as i32);
+    ui.set_package_status(READY);
+    ui.set_mods_restored(true);
+    assert!(ui.get_update_visible());
+    assert!(
+        ui.get_update_message()
+            .as_str()
+            .contains("install automatically")
+    );
+    ui.set_frame_lab_active(true);
+    assert!(!ui.get_update_visible());
+    ui.set_frame_lab_active(false);
+    assert!(ui.get_update_visible());
+    ui.set_section(crate::ui::Section::Archive);
+    ui.set_filter_error("Review your filters".into());
+    assert!(!ui.get_update_visible());
+    ui.set_filter_error(Default::default());
+    assert!(ui.get_update_visible());
+    ui.set_package_status(DOWNLOAD_FAILED);
+    assert!(
+        !ui.get_update_message()
+            .as_str()
+            .contains("install automatically")
+    );
+    ui.set_package_status(0);
+    ui.set_update_mode(Mode::Notify as i32);
+    assert_eq!(
+        ui.get_update_message().as_str(),
+        "Version 99.1.0 is available."
+    );
+    ui.set_update_mode(Mode::Off as i32);
+    assert!(!ui.get_update_visible());
 }
 
 #[test]
@@ -340,7 +462,7 @@ fn package_window() {
             ..Default::default()
         },
     );
-    ui.set_package_status(1);
+    ui.set_package_status(READY);
     super::notices::install(&ui);
     ui.invoke_enqueue(
         NoticeKind::Success,

@@ -509,27 +509,10 @@ pub fn queued(root: &Path, p: &crate::Preferences) -> bool {
 }
 
 fn eligible(p: &crate::Preferences) -> Option<&str> {
-    if !p.confirmed || p.mode != crate::Mode::Auto {
+    if p.mode != crate::Mode::Auto {
         return None;
     }
-    let crate::Outcome::Available(version) = &p.outcome else {
-        return None;
-    };
-    let current = semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("workspace version");
-    let policy = crate::Policy {
-        beta: p.beta,
-        skipped: p.skipped.as_deref().and_then(|v| v.parse().ok()),
-        rolled_back: p.rolled_back.as_deref().and_then(|v| v.parse().ok()),
-    };
-    policy.latest(
-        &current,
-        &[crate::Release {
-            tag_name: format!("v{version}"),
-            draft: false,
-            prerelease: false,
-        }],
-    )?;
-    Some(version)
+    p.available_version()
 }
 
 fn cache_entry(file: &mut File) -> io::Result<Vec<u8>> {

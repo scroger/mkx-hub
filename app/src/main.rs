@@ -1461,6 +1461,7 @@ mod app {
     mod overlay;
     mod playback;
     mod profile;
+    mod relay;
     mod reveal;
     mod series;
     mod updates;
@@ -2316,6 +2317,7 @@ mod app {
         profile::install(&ui, &st);
         series::install(&ui, &st, readable);
         game_start::install(&ui, &st);
+        relay::install(&ui, &st, readable);
         #[cfg(feature = "mod-manager")]
         manager::install(&ui, &st);
         ui.global::<super::ui::Locale>()
@@ -3576,6 +3578,7 @@ mod app {
             }
             drop(state);
             ui.invoke_check_reports();
+            updates::resume_after_game(&ui);
         });
 
         // A hidden launcher wakes on the plugin notification or on reveal.

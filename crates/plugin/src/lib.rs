@@ -41,6 +41,8 @@ mod playback;
 mod plugin;
 #[cfg(any(windows, test))]
 mod readiness;
+#[cfg(windows)]
+mod relay;
 #[cfg(any(windows, test))]
 mod speed;
 

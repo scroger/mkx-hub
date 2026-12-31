@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] — 2026-12-31
+
+### Highlights
+
+- If MKX rooms won't open, go to Settings → Game → Online Play and turn on the relay. Choose the MKX Hub server or enter your own server’s IP address. This option is off by default.
+- If updates are enabled, the hub checks in the background on every launch. In automatic mode it tells you when the new version will install. Notify only mode skips the download.
+- To get RC3 from an older version, enable Beta releases in Application settings and select Check now.
+
 ## [1.0.0-rc.2] — 2026-12-30
 
 ### Highlights

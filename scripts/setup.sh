@@ -15,10 +15,7 @@ for file in MKX-Hub.exe MKX-Hub.asi Ultimate-ASI-Loader.bin README.md README.ru.
 done
 makensis -INPUTCHARSET UTF8 -V2 "-DVERSION=$version" "$work/scripts/setup.nsi"
 cp "$work/dist/$name-Setup.exe" dist/
-# Both beta.2 and newer clients accept these two entries. beta.2 rejects
-# any additional entry. The installer has its own detached signature.
-(
-    cd dist
-    sha256sum "$name-symbols.zip" "$name.zip"
-) > dist/SHA256SUMS
+# RC.3 keeps the beta.2 format. Later clients verify the installer and
+# the pair it stages against the signed hashes of the tested build.
+python3 scripts/release-candidate.py sums "$version" > dist/SHA256SUMS
 cat dist/SHA256SUMS

@@ -5267,16 +5267,24 @@ impl View {
             SECONDARY,
             false,
         );
-        #[cfg(feature = "mod-manager")]
-        c.text(
-            [60., 1160., 1880., 52.],
-            c.t(
-                "Моды и скины можно менять в хабе после выхода из игры.",
-                "To change mods or skins, close MKX and open Mods in the hub.",
-            ),
-            SECONDARY,
-            false,
-        );
+        #[cfg(windows)]
+        {
+            c.text(
+                [60., 1160., 560., 52.],
+                crate::relay::status(c.english),
+                SECONDARY,
+                false,
+            );
+            c.text(
+                [650., 1160., 1290., 52.],
+                c.t(
+                    "Подключение и моды меняются в хабе после выхода из MKX.",
+                    "Change connection settings and mods in the hub after closing MKX.",
+                ),
+                SECONDARY,
+                false,
+            );
+        }
     }
 }
 

@@ -42,6 +42,7 @@ export component Setting inherits Rectangle {
     callback change(bool);
     // Long paths and localized messages grow the row, not the action columns.
     in property <length> row-height: Theme.setting-height;
+    in property <length> action-height: Theme.setting-control;
     height: max(root.row-height, detail.preferred-height + Theme.check-height
         + Theme.hint-gap + Theme.tight-gap);
     VerticalLayout {
@@ -75,7 +76,7 @@ export component Setting inherits Rectangle {
     HorizontalLayout {
         x: parent.width - self.width;
         width: Theme.action-span;
-        height: Theme.setting-control;
+        height: root.action-height;
         spacing: Theme.option-gap;
         @children
     }

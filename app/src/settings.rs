@@ -73,6 +73,12 @@ pub(crate) struct Settings {
     /// Optional per-user consent for the exact desktop copy, ASI and game binding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) game_start: Vec<u8>,
+    #[serde(
+        default,
+        deserialize_with = "mkx_ipc::relay::read_preference",
+        skip_serializing_if = "mkx_ipc::relay::Preference::is_default"
+    )]
+    pub(crate) relay: mkx_ipc::relay::Preference,
     #[serde(default, skip_serializing_if = "mkx_update::Preferences::is_default")]
     pub(crate) updates: mkx_update::Preferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]

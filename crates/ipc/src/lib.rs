@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 mod lab_keys;
 pub mod overlay;
 pub mod profile;
+pub mod relay;
 pub use lab_keys::LabKeys;
 mod speed;
 pub use speed::{HudKeys, PauseKeys, PlaybackKeys, SpeedKeys};
