@@ -17,6 +17,13 @@ JOBS = {"Public files only", "Formatting", "Portable crates (Linux)",
         "Dependencies (licenses, advisories)", "Windows build", "Windows installer"}
 BUILD = {"Portable crates (Linux)", "Windows build", "Windows installer"}
 LIMIT = 128 * 1024 * 1024
+BOT = "dependabot[bot]"
+CHECK_ERRORS = (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError,
+                zipfile.BadZipFile, RuntimeError)
+
+
+class RebuildRelease(ValueError):
+    """Only a known release PR needs a package on a reuse miss."""
 
 
 def require(condition, reason):
@@ -153,7 +160,25 @@ def read_archive(blob, digest, version):
     return files
 
 
-def tested_run(repo, head, events, pr=None):
+def release_pr(repo, author, branch, version):
+    if author != repo.split("/")[0] or not branch.startswith("release/"):
+        return False
+    require(branch == f"release/v{version}", "Release branch and workspace version differ")
+    return True
+
+
+def wants_package(version):
+    """Ordinary PRs test both platforms. Only our release branch or manual main builds ship."""
+    if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+        return os.environ["GITHUB_REF"] == "refs/heads/main"
+    require(os.environ["GITHUB_EVENT_NAME"] == "pull_request", "Unexpected CI event")
+    pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["pull_request"]
+    repo = os.environ["GITHUB_REPOSITORY"]
+    return (pr["base"]["ref"] == "main" and pr["head"]["repo"]["full_name"] == repo
+            and release_pr(repo, pr["user"]["login"], pr["head"]["ref"], version))
+
+
+def tested_run(repo, head, events, pr=None, *, tests_only=False):
     """Select the most recent attempt for this exact source and workflow."""
     runs = api(f"actions/workflows/ci.yml/runs?head_sha={commit(head)}&per_page=100")
     eligible = [r for r in runs["workflow_runs"] if r["event"] in events and
@@ -169,8 +194,12 @@ def tested_run(repo, head, events, pr=None):
                 run[field]["id"] == int(os.environ["GITHUB_REPOSITORY_ID"]), "Foreign build")
     if pr is not None:
         owner = repo.split("/")[0]
-        require(run["actor"]["login"] == owner and run["triggering_actor"]["login"] == owner,
-                "Rebuild contributions on protected main")
+        # A same-repository Dependabot run can prove checks only, never supply binaries.
+        author = pr["author"]
+        require((author == owner or (tests_only and author == BOT))
+                and run["actor"]["login"] == author
+                and run["triggering_actor"]["login"] in (author, owner),
+                "Recheck contributions on protected main")
         # GitHub can clear pull_requests after the head branch is deleted.
         # The run title records the event's merge SHA and PR before that.
         require(run["head_branch"] == pr["head_ref"], "Different PR branch")
@@ -182,13 +211,39 @@ def tested_run(repo, head, events, pr=None):
     results = {j["name"]: j["conclusion"] for j in jobs}
     require(len(jobs) == len(results) and set(results) == JOBS, "Incomplete CI attempt")
     skipped = {k for k, v in results.items() if v == "skipped"}
-    require(not skipped or (pr is None and run["event"] == "push" and skipped == BUILD),
-            "Unexpected skipped checks")
+    if tests_only:
+        require(pr is not None and skipped == {"Windows installer"}, "Missing PR tests")
+        for job in jobs:
+            if job["name"] in ("Windows build", "Portable crates (Linux)"):
+                steps = {step["name"]: step["conclusion"] for step in job["steps"]}
+                require(steps.get("Check Rust") == steps.get("Test workspace") == "success",
+                        "Clippy or workspace tests were not completed")
+    else:
+        require(not skipped or (pr is None and run["event"] == "push" and skipped == BUILD),
+                "Unexpected skipped checks")
     require(all(v == "success" for k, v in results.items() if k not in skipped), "Failed CI job")
     return run, attempt, bool(skipped)
 
 
+def verify_pr_tree(source, head, tree, pr):
+    # The PR checkout is a synthetic merge. Squash changes the commit, not the tree.
+    merged = api(f"commits/{commit(source)}")
+    require(merged["sha"] == source and merged["commit"]["tree"]["sha"] == tree and
+            [p["sha"] for p in merged["parents"]] == [pr["base_sha"], head],
+            "Changes since PR tests")
+
+
+def verify_tests(repo, head, tree, pr):
+    run, _, _ = tested_run(repo, head, {"pull_request"}, pr, tests_only=True)
+    match = re.fullmatch(rf"CI pull_request {pr['number']} ([0-9a-f]{{40}})", run["display_title"])
+    require(match, "Unknown tested checkout")
+    verify_pr_tree(match[1], head, tree, pr)
+    print(f"Verified tests from PR #{pr['number']}, run {run['id']}, tree {tree}")
+
+
 def package(repo, head, tree, version, pr=None):
+    if pr is not None:
+        require(release_pr(repo, pr["author"], pr["head_ref"], version), "Not a release PR")
     events = {"pull_request"} if pr else {"push", "workflow_dispatch"}
     run, attempt, reused = tested_run(repo, head, events, pr)
     run_id = run["id"]
@@ -207,11 +262,7 @@ def package(repo, head, tree, version, pr=None):
             build["id"] == run_id and build["head_sha"] == head and
             build["repository_id"] == build["head_repository_id"] == rid, "Wrong artifact origin")
     if pr:
-        # pull_request checks out the synthetic merge commit, not the PR head.
-        merged = api(f"commits/{source}")
-        require(merged["sha"] == source and merged["commit"]["tree"]["sha"] == tree and
-                [p["sha"] for p in merged["parents"]] == [pr["base_sha"], head],
-                "Changes since PR tests")
+        verify_pr_tree(source, head, tree, pr)
     else:
         require(source == head and api(f"commits/{source}")["commit"]["tree"]["sha"] == tree,
                 "Artifact is for another main commit")
@@ -238,9 +289,10 @@ def merged_pr(repo, sha):
     require(len(merged) == 1, "No unique merged PR")
     pr = merged[0]
     require(pr["head"]["repo"]["full_name"] == pr["base"]["repo"]["full_name"] == repo
-            and pr["user"]["login"] == repo.split("/")[0], "External PR")
+            and pr["user"]["login"] in (repo.split("/")[0], BOT), "External PR")
     return commit(pr["head"]["sha"]), {
         "number": number(pr["number"]), "base_sha": parent, "head_ref": pr["head"]["ref"],
+        "author": pr["user"]["login"],
     }
 
 
@@ -264,16 +316,31 @@ def gate(mode, version):
     if mode == "reuse":
         require(event == "push" and ref == "refs/heads/main", "Wrong event")
         head, pr = merged_pr(repo, sha)
-        return package(repo, head, tree, version, pr)
+        if not release_pr(repo, pr["author"], pr["head_ref"], version):
+            verify_tests(repo, head, tree, pr)
+            return None
+        try:
+            return package(repo, head, tree, version, pr)
+        except CHECK_ERRORS as error:
+            raise RebuildRelease("Release PR package could not be verified") from error
     require(mode == "release" and event == "push" and ref == f"refs/tags/v{version}", "Wrong tag")
     files = package(repo, sha, tree, version)
     refs(version, sha)
     return files
 
 
+def output(value):
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as result:
+        result.write(value + "\n")
+
+
 def main():
     mode, version = sys.argv[1:]
     names(version)
+    if mode == "plan":
+        if wants_package(version):
+            output("package=true")
+        return
     if mode == "sums":
         binaries = {n: (Path("dist") / n).read_bytes() for n in names(version)
                     if n.endswith("-Setup.exe") or n.endswith(".zip") and not n.endswith("-ModKit.zip")}
@@ -285,28 +352,32 @@ def main():
         return
     if mode == "check":
         verify_files({name: (Path("dist") / name).read_bytes() for name in names(version)}, version)
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as result:
-            result.write(f"identity={identity()}\n")
+        output(f"identity={identity()}")
         return
     if mode == "refs":
         refs(version, commit(os.environ["GITHUB_SHA"]))
         return
     try:
         files = gate(mode, version)
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError,
-            zipfile.BadZipFile, RuntimeError) as error:
+    except CHECK_ERRORS as error:
         if mode != "reuse":
             raise
-        # A miss is safe only on main: the full CI jobs will run instead.
-        print(f"Full build required ({type(error).__name__})")
+        # Missing evidence always runs both test suites on main. Rebuild a
+        # release only if its source was positively identified as a release PR.
+        if isinstance(error, RebuildRelease):
+            output("package=true")
+        print(f"Rechecking main ({type(error).__name__})")
+        return
+    if files is None:
+        require(mode == "reuse", "A tag needs a verified release package")
+        output("tested=true")
         return
     out = Path(os.environ["RUNNER_TEMP"]) / "verified"
     out.mkdir(mode=0o700)
     for name in names(version):
         with (out / name).open("xb") as f:
             f.write(files[name])
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as result:
-        result.write(f"identity={identity()}\nverified=true\n")
+    output(f"identity={identity()}\nverified=true")
 
 
 if __name__ == "__main__":
